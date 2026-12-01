@@ -31,6 +31,17 @@ case "$TRC" in
     EVERY=3 ;;
 esac
 
+echo "STEP Checking the filming"
+# Plain-language warnings and redo tips, written to out/capture_check.json for the page (and printed to the log).
+# Advisory: the job carries on, because the thresholds are guesses. SLIDESCAN_STOP_ON_REDO=1 (in ~/slidescan.env) makes a
+# "redo" verdict stop the job here (exit 3) instead of spending 14 minutes on a video that will fail or read badly.
+SRC=$(ls "$R"/raw/video* | head -1)
+$P methods/capture_check.py "$SRC" --fps "$CLOCK" --json "$OUT/capture_check.json" || [ -s "$OUT/capture_check.json" ] || echo "capture check could not run; carrying on"   # exit 1 = "redo", not a crash
+if [ "${SLIDESCAN_STOP_ON_REDO:-0}" = 1 ] && grep -q '"verdict": "redo"' "$OUT/capture_check.json" 2>/dev/null; then
+  echo "Stopping before the long steps. Film it again as the tips say."
+  exit 3
+fi
+
 echo "STEP Extracting frames and finding markers"
 $P slidescan.py frames "$R" --every $EVERY
 echo "STEP Solving camera poses with COLMAP"

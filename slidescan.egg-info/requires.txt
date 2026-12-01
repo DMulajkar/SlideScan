@@ -1,0 +1,11 @@
+numpy
+opencv-python
+pillow
+pillow-heif
+
+[sfm]
+pycolmap
+scipy
+
+[yolo]
+ultralytics

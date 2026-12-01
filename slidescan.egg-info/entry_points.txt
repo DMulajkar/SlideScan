@@ -1,0 +1,3 @@
+[console_scripts]
+slidescan = slidescan:main
+slidescan-score = score:main

@@ -1,0 +1,9 @@
+checks
+demo
+equip
+geometry
+make_public_markers
+methods
+replay
+score
+slidescan
