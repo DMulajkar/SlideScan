@@ -29,8 +29,10 @@ sudo apt install caddy && sudo cp web/Caddyfile /etc/caddy/Caddyfile && sudo sys
 - **Uploading with curl from Windows:** add `--http1.1`. Over HTTP/2, Windows curl (schannel) dropped a 196 MB upload after about 6 s with `SEC_E_MESSAGE_ALTERED`; HTTP/1.1 took 65 s.
 - **Editing these files on Windows:** keep LF line endings. A `run_job.sh` with CRLF fails at once with `set: pipefail\r: invalid option name`.
 
+- **Scale options (2026-11-30, not deployed):** the page's "Scale reference" picker sends `&ref=card|coin|screw` (and `&mm=` for screw heads) to `POST /api/jobs`; `server.py` checks them and writes `options.env`, which `run_job.sh` sources. With a card, coin or screw heads the job runs `methods/ref_scale.py`, then `walkaround.py --scale-from ... --mode blind`; it skips the score and the replay video (both need the markers) and adds `--no-markers` to the filming check. A refusal from `ref_scale.py` prints `Could not set the scale from ...`, which the page shows. Tested: `test_server.py` (parameters), `run_job.sh` end to end with stub tools (branching only), the page against a fake pipeline. Not tested: a real video through COLMAP in this mode.
+
 ## Limits
-- Test board only: `board.json` gives the scale and the reference plane.
+- Test board only with the printed markers: `board.json` gives the scale and the reference plane. The card, coin and screw-head options take the scale and plane from COLMAP's points near the object instead.
 - Heights are raw, with no offset correction. The tone-mapped tex1 run read +2.98 mm.
 - The focal length is fixed at 26 mm (iPhone main camera).
 - The PQ (HDR10) tone-map path is untested; only iPhone HLG has been tried.

@@ -67,6 +67,7 @@ def main():
             assert server.read_state(jobs / ("x" * 22))["state"] == "failed"
             assert sorted(p.name for p in (jobs / ("x" * 22)).rglob("*")) == ["run", "state.json"]  # video dropped
             assert call(base, "/api/health")[0] == 200
+            assert call(base, "/api/health")[1].get("X-Content-Type-Options") == "nosniff"
 
             # CORS only for the listed origin
             code, h, _ = call(base, "/api/jobs", "OPTIONS", headers={"Origin": ORIGIN})
@@ -80,6 +81,22 @@ def main():
             assert call(base, "/api/check", headers={"X-Token": TOKEN})[0] == 200
             assert call(base, "/api/jobs?name=a.mov", "POST", b"video")[0] == 401
             assert call(base, "/api/jobs?name=a.txt", "POST", b"video", {"X-Token": TOKEN})[0] == 400
+
+            # lockout: 5 wrong codes from one address (X-Forwarded-For counts from loopback, as behind Caddy), then even the
+            # right code gets 429 with Retry-After; another address is unaffected; a right code in between resets the count
+            ip = lambda a, t: {"X-Token": t, "X-Forwarded-For": a}
+            for _ in range(4):
+                assert call(base, "/api/check", headers=ip("9.9.9.9", "bad"))[0] == 401
+            assert call(base, "/api/check", headers=ip("9.9.9.9", TOKEN))[0] == 200
+            for _ in range(server.MAX_FAILS):
+                assert call(base, "/api/check", headers=ip("9.9.9.9", "bad"))[0] == 401
+            code, h, _ = call(base, "/api/check", headers=ip("9.9.9.9", TOKEN))
+            assert code == 429 and 0 < int(h["Retry-After"]) <= server.LOCK_SECONDS, (code, h)
+            assert call(base, "/api/jobs?name=a.mov", "POST", b"video", ip("9.9.9.9", TOKEN))[0] == 429
+            assert call(base, "/api/check", headers=ip("8.8.8.8", TOKEN))[0] == 200
+            assert call(base, "/api/check", headers=ip("1.1.1.1, 8.8.8.8", TOKEN))[0] == 200  # the last entry is the client
+            srv.fails["9.9.9.9"] = (server.MAX_FAILS, time.time() - server.LOCK_SECONDS - 1)  # window over
+            assert call(base, "/api/check", headers=ip("9.9.9.9", TOKEN))[0] == 200
 
             # a job that works: upload, progress, result file
             code, _, body = call(base, "/api/jobs?name=IMG_1.MOV", "POST", b"video-bytes", {"X-Token": TOKEN})
@@ -111,9 +128,25 @@ def main():
             # a job that fails shows its log
             jid2 = json.loads(call(base, "/api/jobs?name=b.mp4", "POST", b"fail", {"X-Token": TOKEN})[2])["id"]
             s = wait(base, jid2)
-            assert s["state"] == "failed" and s["exit_code"] == 3 and "boom" in s["log"], s
+            assert s["state"] == "failed" and s["exit_code"] == 3 and "log" not in s, s  # no code, no log
+            s = json.loads(call(base, f"/api/jobs/{jid2}", headers={"X-Token": TOKEN})[2])
+            assert "boom" in s["log"], s
+            assert "log" not in json.loads(call(base, f"/api/jobs/{jid2}", headers={"X-Token": "wrong"})[2])
             for j in (jid, jid2):  # the video is deleted whether the job worked or not
                 assert not list((jobs / j).glob("upload.*")), j
+
+            # what sets the scale: checked before anything is stored, saved for run_job.sh, shown in the state
+            hdr = {"X-Token": TOKEN}
+            for bad in ("ref=laser", "ref=screw", "ref=screw&mm=abc", "ref=screw&mm=2", "ref=screw&mm=nan", "ref=screw&mm=0", "ref=coin&mm=99"):
+                assert call(base, f"/api/jobs?name=a.mov&{bad}", "POST", b"video", hdr)[0] == 400, bad
+            assert (jobs / jid / "options.env").read_text() == "REF=marker\nMM=\n"
+            for q, env in (("ref=screw&mm=13.9", "REF=screw\nMM=13.9\n"), ("ref=coin", "REF=coin\nMM=\n"), ("ref=coin&mm=19.05", "REF=coin\nMM=19.05\n"),
+                           ("ref=card&mm=5", "REF=card\nMM=\n")):
+                code, _, body = call(base, f"/api/jobs?name=a.mov&{q}", "POST", b"video", hdr)
+                assert code == 201, (q, code, body)
+                j = json.loads(body)["id"]
+                s = wait(base, j)
+                assert (jobs / j / "options.env").read_text() == env and s["ref"] == q.split("&")[0][4:], (q, s)
 
             # nothing outside a job's out/ folder, no made-up ids
             for p in (f"/api/jobs/{jid}/out/..", f"/api/jobs/{jid}/out/.state.json", f"/api/jobs/{jid}/state.json",

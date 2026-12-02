@@ -8,6 +8,8 @@ set -euo pipefail
 J=$(realpath "$1"); R=$J/run; OUT=$J/out
 P=${SLIDESCAN_PY:-$HOME/vslam/.venv/bin/python}
 V=$(ls "$J"/upload.* | head -1)
+REF=marker; MM=                           # what sets the scale; server.py writes options.env after checking the values
+[ -f "$J/options.env" ] && . "$J/options.env"
 cd "$(dirname "$(realpath "$0")")/.."    # SlideScan/, where board.json lives
 
 mkdir -p "$R/raw" "$OUT"
@@ -36,7 +38,8 @@ echo "STEP Checking the filming"
 # Advisory: the job carries on, because the thresholds are guesses. SLIDESCAN_STOP_ON_REDO=1 (in ~/slidescan.env) makes a
 # "redo" verdict stop the job here (exit 3) instead of spending 14 minutes on a video that will fail or read badly.
 SRC=$(ls "$R"/raw/video* | head -1)
-$P methods/capture_check.py "$SRC" --fps "$CLOCK" --json "$OUT/capture_check.json" || [ -s "$OUT/capture_check.json" ] || echo "capture check could not run; carrying on"   # exit 1 = "redo", not a crash
+NOMARK=; [ "$REF" = marker ] || NOMARK=--no-markers   # no printed markers to look for with a card, coin or screw heads
+$P methods/capture_check.py "$SRC" --fps "$CLOCK" $NOMARK --json "$OUT/capture_check.json" || [ -s "$OUT/capture_check.json" ] || echo "capture check could not run; carrying on"   # exit 1 = "redo", not a crash
 if [ "${SLIDESCAN_STOP_ON_REDO:-0}" = 1 ] && grep -q '"verdict": "redo"' "$OUT/capture_check.json" 2>/dev/null; then
   echo "Stopping before the long steps. Film it again as the tips say."
   exit 3
@@ -46,6 +49,19 @@ echo "STEP Extracting frames and finding markers"
 $P slidescan.py frames "$R" --every $EVERY
 echo "STEP Solving camera poses with COLMAP"
 $P methods/walkaround_sfm.py "$R" --every 3 --max-image-size 2400 --focal-35mm 26 --threads 4
+if [ "$REF" != marker ]; then
+  # Scale from a card, coin or screw heads on the surface (methods/ref_scale.py), then bumps found blind: no known bolts to
+  # score against and the replay video needs the markers, so both are skipped. Results come from methods/walkaround_length/.
+  echo "STEP Setting the scale from the $REF"
+  RARGS=(--ref "$REF"); [ -n "$MM" ] && RARGS+=(--mm "$MM")
+  $P methods/ref_scale.py "$R" "${RARGS[@]}" | tee "$OUT/ref_scale.txt"      # a refusal prints its reason and stops the job
+  cp "$R/methods/walkaround/ref_scale.json" "$OUT/"
+  echo "STEP Measuring heights"
+  $P methods/walkaround.py "$R" --scale-from "$R/methods/walkaround/ref_scale.json" --mode blind
+  cp "$R"/methods/walkaround_length/{heightmap.png,candidates.json,scale.json} "$OUT/"
+  echo "STEP Done"
+  exit 0
+fi
 echo "STEP Measuring heights"
 $P methods/walkaround.py "$R"
 echo "STEP Scoring against the board's known bolts"

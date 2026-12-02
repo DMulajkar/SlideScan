@@ -140,3 +140,26 @@ Tested on tex1 and tex2 only (taps by eye on the T04 and T08 screw heads): scale
 the 5.5 mm cut. Without the layout, every such bolt was still flagged, with 3 and 2 false alarms near the board's edges and 2 and 1 on
 the printed markers (which are not blanked when their positions are unknown). `test_walkaround.py` checks the frame and the
 points3D.bin reader. Not tested: a real slide (a curved surface needs local planes, not one), a tape-measured length, a phone tap.
+
+## Scale from a card, coin or screw heads (added 2026-11-30)
+New file `methods/ref_scale.py` (nothing existing is changed). A reference object of known size lying on the surface replaces the printed markers.
+```
+python methods/ref_scale.py runs/<run> --ref card                 (85.60 x 53.98 mm; --mm LONG SHORT for another card)
+python methods/ref_scale.py runs/<run> --ref coin                 (US quarter 24.26 mm; --mm D for another coin)
+python methods/ref_scale.py runs/<run> --ref screw --mm 13.9      (rim diameter of the screw heads on the surface)
+python methods/ref_scale.py --selftest
+python methods/walkaround.py runs/<run> --scale-from runs/<run>/methods/walkaround/ref_scale.json --mode blind
+```
+Per detection, with no matching between frames: a plane is fitted to COLMAP's sparse points around the object, the outline (card corners, or the
+rim ellipse of a coin or head) is back-projected onto it, and its size in SfM units against its size in mm is one reading. Readings are pooled, the
+most common value (within +-3%) wins, and a second group of similar size is reported as a warning. The plane is lifted by the thickness (card 0.76,
+quarter 1.75 mm; heads 0) and the scale re-read once. It stops with a plain reason if the object is found too rarely (under 5 readings for a card,
+8 otherwise, or under 4 frames) or the readings spread by more than 3%. `ref_scale.json` has the same `scale_mm_per_unit` / `A` / `B` fields as
+`length_scale.json`, so `walkaround.py --scale-from` takes it as is (blind mode, one plane, outputs in `methods/walkaround_length/`).
+Circles come from OpenCV's Hough search and are then fitted as ellipses on the strongest edge; cards use `card_scale.detect_card`.
+
+**Tested (synthetic only):** rendered boards with a card, a coin (plus three decoy discs) or six screw heads, ten views, a noisy sparse point cloud with
+15% clutter: scale within 0.05% for all three (60 readings for the heads; the coin's 30 mm decoy disc was seen nearly as often and raised the warning).
+Without the thickness lift a coin reads 0.7% off. **Not tested:** a real card, coin or screw head (glare, wear, similar colours, blur), real COLMAP
+points and poses, a curved surface, a head standing off the surface, the web job end to end with COLMAP. The screw-head sizes on the web page come
+from catalogue listings, not from slides.

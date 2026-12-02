@@ -8,13 +8,18 @@ API (JSON except result files):
     GET  /api/health                     {"ok": true, "queued": n}
     GET  /api/check                      header X-Token -> 200, or 401 (the page checks the code before a long upload)
     POST /api/jobs?name=IMG_1.MOV        header X-Token; body = the raw video bytes -> 201 {"id": ...}
+                                         optional &ref=marker|card|coin|screw (default marker) and &mm=13.9 (screw: head
+                                         diameter, needed; coin: override of the 24.26 mm quarter); saved as options.env
     GET  /api/jobs/<id>                  state (queued|running|done|failed), step, steps ([name, start time] each),
                                          times, result file names
     GET  /api/jobs/<id>/out/<file>       one result file (heightmap.png, reconstruction.mp4, ...); honours a
                                          single Range header, which Safari needs to play the video;
                                          ?download=1 makes the browser save it instead of opening it
 
-Job ids are 128-bit random, so a results link works without the code; only uploads need it.
+Five wrong access codes from one address within 10 minutes lock that address out (429 with Retry-After) until 10
+minutes after its first miss; a right code is refused too while locked. Counts live in memory, so a restart clears them.
+Job ids are 128-bit random, so a results link works without the code; only uploads need it (and the log lines of
+a failed job, which are sent only with a right X-Token).
 Each job runs `bash web/run_job.sh <job dir>`, which prints "STEP ..." lines; the latest is the progress shown.
 
 Idle auto-off (VM only): with SLIDESCAN_IDLE_MIN=20 (or --idle-min 20) the server deallocates its own VM after
@@ -40,7 +45,9 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 VIDEO = {".mov", ".mp4", ".m4v"}
+REFS = ("marker", "card", "coin", "screw")  # what sets the scale: the printed markers, or a bank card, a coin or screw heads lying on the surface
 MAX_BYTES = 2 * 1024**3  # ponytail: one cap; a 60 s 4K iPhone clip is about 200 MB
+MAX_FAILS, LOCK_SECONDS = 5, 600  # wrong access codes allowed per address, and the window they count in (and the lockout length)
 ID = re.compile(r"^[A-Za-z0-9_-]{22}$")
 FILE = re.compile(r"^\w[\w.-]*$")  # no slashes, no leading dot
 TYPES = {".png": "image/png", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".mp4": "video/mp4"}
@@ -143,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -163,11 +171,41 @@ class Handler(BaseHTTPRequestHandler):
             body = fh.read(end - start + 1)
         self.reply(206, body, ctype, {**h, "Content-Range": f"bytes {start}-{end}/{n}"})
 
+    def client(self):
+        """Caller's address; behind Caddy (which overwrites X-Forwarded-For) the socket peer is always 127.0.0.1."""
+        ip = self.client_address[0]
+        return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or ip) if ip in ("127.0.0.1", "::1") else ip
+
     def token_ok(self):
+        """Check the access code. After MAX_FAILS wrong codes from one address in LOCK_SECONDS it stops checking
+        (a right code is refused too) until the window from the first miss has passed."""
+        # ponytail: in-memory per address, no lock around the dict (a race lets a few extra guesses through), reset by a restart
+        now, fails = time.time(), self.server.fails
+        n, t0 = fails.get(self.client(), (0, now))
+        if now - t0 > LOCK_SECONDS:
+            n, t0 = 0, now
+        self.retry = max(1, int(t0 + LOCK_SECONDS - now))
+        self.locked = n >= MAX_FAILS
+        if self.locked:
+            return False
         ok = hmac.compare_digest(self.headers.get("X-Token", "").encode(), self.server.token.encode())
         if ok:
-            self.server.last_use = time.time()
+            fails.pop(self.client(), None)
+            self.server.last_use = now
+        else:
+            fails[self.client()] = (n + 1, t0)
+            if n + 1 == MAX_FAILS:  # one line in the journal (journalctl -u slidescan) so guessing is noticed
+                print(f"locked out {self.client()} for {LOCK_SECONDS // 60} min after {MAX_FAILS} wrong access codes", flush=True)
+            if len(fails) > 1000:  # forget addresses whose window has passed
+                for k in [k for k, (_, t) in fails.items() if now - t > LOCK_SECONDS]:
+                    del fails[k]
         return ok
+
+    def deny(self):
+        """Reply after token_ok said no: 429 while this address is locked out, else 401."""
+        if self.locked:
+            return self.reply(429, {"error": "too many wrong access codes; try again later"}, headers={"Retry-After": str(self.retry)})
+        return self.reply(401, {"error": "wrong access code"})
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -182,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "health"]:
             return self.reply(200, {"ok": True, "queued": self.server.q.qsize()})
         if parts == ["api", "check"]:
-            return self.reply(200, {"ok": True}) if self.token_ok() else self.reply(401, {"error": "wrong access code"})
+            return self.reply(200, {"ok": True}) if self.token_ok() else self.deny()
         if len(parts) in (3, 5) and parts[:2] == ["api", "jobs"] and ID.match(parts[2]):
             job = self.server.jobs / parts[2]
             if (job / "state.json").exists():
@@ -191,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                     s = read_state(job)
                     out = job / "out"
                     s["files"] = sorted(os.listdir(out)) if out.is_dir() else []
-                    if s["state"] == "failed":
+                    if s["state"] == "failed" and "X-Token" in self.headers and self.token_ok():  # the log can show paths and tool errors: uploader only
                         s["log"] = tail(job / "job.log")
                     return self.reply(200, s)
                 f = job / "out" / parts[4]
@@ -204,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.rstrip("/") != "/api/jobs":
             return self.reply(404, {"error": "not found"})
         if not self.token_ok():
-            return self.reply(401, {"error": "wrong access code"})
+            return self.deny()
         name = parse_qs(u.query).get("name", ["video.mov"])[0][:120]
         ext = Path(name).suffix.lower()
         if ext not in VIDEO:
@@ -215,6 +253,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(411, {"error": "Content-Length needed"})
         if not 0 < n <= MAX_BYTES:
             return self.reply(413, {"error": "empty, or over the 2 GB cap"})
+        q = parse_qs(u.query)
+        ref = q.get("ref", ["marker"])[0]
+        try:
+            mm = float(q["mm"][0]) if "mm" in q else None
+        except ValueError:
+            mm = None
+        # ponytail: the ranges only catch typos; nothing here checks the size against what is on the surface
+        if ref not in REFS or (ref == "screw" and not (mm and 3 <= mm <= 60)) or (ref == "coin" and mm is not None and not 10 <= mm <= 40):
+            self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))  # a small body is read so the client sees the 400, not a reset
+            return self.reply(400, {"error": "ref must be one of " + ", ".join(REFS) + "; a screw needs mm (3 to 60), a coin's mm is 10 to 40"})
         job = self.server.jobs / secrets.token_urlsafe(16)
         job.mkdir()
         left = n
@@ -228,7 +276,8 @@ class Handler(BaseHTTPRequestHandler):
         if left:  # the browser went away mid-upload
             shutil.rmtree(job, ignore_errors=True)
             return
-        write_state(job, state="queued", step="Waiting for the processor", name=name, size=n, created=time.time())
+        (job / "options.env").write_text(f"REF={ref}\nMM={'' if mm is None or ref in ('marker', 'card') else repr(mm)}\n")  # sourced by run_job.sh; values checked above
+        write_state(job, state="queued", step="Waiting for the processor", name=name, size=n, created=time.time(), ref=ref)
         self.server.q.put(job)
         self.reply(201, {"id": job.name})
 
@@ -242,7 +291,7 @@ def make_server(jobs, token, origins, pipeline, port=8080, host="127.0.0.1", idl
             write_state(st.parent, state="failed", step="The server restarted; upload again", ended=time.time())
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.jobs, srv.token, srv.origins, srv.q = jobs, token, set(origins), queue.Queue()
-    srv.busy, srv.last_use = False, time.time()
+    srv.busy, srv.last_use, srv.fails = False, time.time(), {}  # fails: address -> (wrong codes, time of the first)
     threading.Thread(target=worker, args=(srv, pipeline), daemon=True).start()
     if idle:
         threading.Thread(target=idle_off, args=(srv, idle, stop), daemon=True).start()
