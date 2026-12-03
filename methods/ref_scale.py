@@ -193,6 +193,7 @@ def measure(kind, px, pose, cam, pts, size_mm, lift_units):
         L, S = max(size_mm), min(size_mm)
         sd = np.array([np.linalg.norm(X[i] - X[(i + 1) % 4]) for i in range(4)])
         scale, cen = (2 * L + 2 * S) / sd.sum(), X.mean(0)
+        return {"scale": float(scale), "centre_w": R.T @ (cen - t), "normal_w": n, "corners_w": (X - t) @ R}
     else:
         d, cen, res = _circle3d(X, R @ n)
         if res > 0.02:
@@ -246,6 +247,13 @@ def estimate(dets, poses, cams, pts, kind, size_mm, thickness_mm=None, rel=0.06,
     if np.linalg.norm(u) < 0.3:
         u = np.cross(nrm, [0, 1.0, 0])
     u /= np.linalg.norm(u)
+    outline = None
+    if kind == "card":      # where the card lies, so the height pass can keep it out of the bump list: min-area box round every corner seen
+        v = np.cross(nrm, u)
+        C = np.vstack([r["corners_w"] for _, r in sel]) - cen
+        (bx, by), (bw, bh), ang = cv2.minAreaRect((C @ np.c_[u, v]).astype(np.float32))
+        box = cv2.boxPoints(((bx, by), (bw, bh), ang))
+        outline = [(cen + p[0] * u + p[1] * v).tolist() for p in box]
     warn = None
     if second and second["n"] >= 0.6 * len(sel):
         warn = (f"a second group of {second['n']} round or card-shaped things reads {100 * (second['scale_ratio'] - 1):+.0f}% from the chosen one: "
@@ -253,7 +261,7 @@ def estimate(dets, poses, cams, pts, kind, size_mm, thickness_mm=None, rel=0.06,
     return {"scale_mm_per_unit": s0, "A": {"X_units": cen.tolist()}, "B": {"X_units": (cen + reach_mm / s0 * u).tolist()},
             "ref": kind, "size_mm": list(size_mm) if kind == "card" else size_mm, "thickness_mm": thick,
             "n_readings": len(sel), "n_frames": len(frames), "readings_total": len(rd), "spread_pct": spread,
-            "second_group": second, "warning": warn, "frames_used": frames}
+            "second_group": second, "warning": warn, "frames_used": frames, "outline_units": outline}
 
 
 # ------------------------------------------------------------------ run folder driver
@@ -370,6 +378,13 @@ def selftest():
         r = estimate(dets, poses, cams, pts, kind, size)
         err = 100 * (r["scale_mm_per_unit"] / k - 1)
         assert abs(err) < 1.5, (kind, err, r)
+        if kind == "card":     # the outline the height pass masks: a rectangle of the card's size
+            o = r["scale_mm_per_unit"] * np.array(r["outline_units"])
+            sides = sorted(float(np.linalg.norm(o[i] - o[(i + 1) % 4])) for i in range(4))
+            assert abs(sides[0] / 53.98 - 1) < 0.06 and abs(sides[3] / 85.6 - 1) < 0.06, sides
+            assert abs(sides[1] / sides[0] - 1) < 0.02 and abs(sides[3] / sides[2] - 1) < 0.02, sides       # a rectangle, not a skewed hull
+        else:
+            assert r["outline_units"] is None
         # the plane lift matters for a coin (1.75 mm of thickness reads about 0.7% off without it)
         r0 = estimate(dets, poses, cams, pts, kind, size, thickness_mm=0.0)
         # a wrong size in mm moves the scale in proportion

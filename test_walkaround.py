@@ -252,11 +252,48 @@ def test_length_frame():
           "A at", np.round(a, 2), "B at", np.round(b, 2), "anchored A at", np.round(a3, 2))
 
 
+def test_bowl_and_card():
+    """A flat board swept into a 4 mm bowl, a 0.76 mm card on it with a 10 mm artefact on its rim, and two real bolts.
+    The old local-median reference flags the card rim; the bowl reference with the card masked reads the card at its thickness
+    and the bowl away, and reports the bolts only."""
+    rng = np.random.default_rng(3)
+    g = 3.0
+    xs, ys = np.arange(-90, 90, g), np.arange(-130, 130, g)
+    X, Y = np.meshgrid(xs, ys)
+    h = 4.0 * (X ** 2 / 90 ** 2 + Y ** 2 / 130 ** 2) - 3.0 + rng.normal(0, 0.15, X.shape)        # bowl: 4 mm at each axis edge, 8 at the corners
+    box = np.array([[-30, -40], [30, -40], [30, 40], [-30, 40]], float)                          # 60 x 80 mm card, axis-aligned
+    inside = rect_mask_t(box, X, Y, 0.0)
+    h[inside] += 0.76
+    h[(rect_mask_t(box, X, Y, 3.0)) & ~rect_mask_t(box, X, Y, -3.0)] += 10.0                     # the rim artefact
+    for bx, by, bh in ((60, 80, 5.0), (-60, -90, 7.0)):
+        h[(X - bx) ** 2 + (Y - by) ** 2 < 6.5 ** 2] += bh
+    s, valid = np.ones_like(h), np.ones(h.shape, bool)
+    skip = np.zeros(h.shape, bool)
+    old, _, _ = wa.blind_candidates(xs, ys, h, s, skip, g, 2.0, 0.4, 40.0, 2)
+    card_m = rect_mask_t(box, X, Y, 5.0)
+    new, rel, info = wa.blind_candidates(xs, ys, h, s, skip | card_m, g, 2.0, 0.4, 40.0, 2, bowl_out=card_m)
+    near = lambda c, bx, by: np.hypot(c["x_mm"] - bx, c["y_mm"] - by) < 10
+    assert any(near(c, 0, 0) or (abs(c["x_mm"]) < 40 and abs(c["y_mm"]) < 50) for c in old), "scene did not trigger the old rim alarm"
+    assert len(new) == 2 and all(any(near(c, bx, by) for c in new) for bx, by in ((60, 80), (-60, -90))), [(c["x_mm"], c["y_mm"]) for c in new]
+    assert 7.0 < info["bowl_mm"] < 8.5, info                                                    # true range 4 + 4 = 8 mm corner to centre
+    inner = rect_mask_t(box, X, Y, -5.0)
+    assert abs(np.median(rel[inner]) - 0.76) < 0.2, np.median(rel[inner])                       # the card reads its true thickness
+    bg = ~rect_mask_t(box, X, Y, 8.0) & (np.hypot(X - 60, Y - 80) > 12) & (np.hypot(X + 60, Y + 90) > 12)
+    assert abs(np.median(rel[bg])) < 0.1 and np.percentile(np.abs(rel[bg]), 95) < 0.5, "bowl not removed"
+    print(f"ok bowl and card: old reference gave {len(old)} candidates (card rim included), bowl reference {len(new)} (the two bolts); "
+          f"bowl {info['bowl_mm']:.1f} mm removed, card reads {np.median(rel[inner]):.2f} mm (true 0.76)")
+
+
+def rect_mask_t(box, X, Y, m):
+    return wa.rect_mask(np.c_[box, np.zeros(len(box))], X, Y, m)
+
+
 def main():
     quick = "--quick" in sys.argv
     test_geometry_helpers()
     test_parsers()
     test_length_frame()
+    test_bowl_and_card()
     tex, bolt_tex = build_scene()
     poses = camera_ring()
     test_engine_known_poses(poses, tex, bolt_tex)

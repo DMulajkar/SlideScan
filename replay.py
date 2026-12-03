@@ -33,6 +33,9 @@ VIDEO_FPS = 30.0
 SIZE, LW = (1280, 720), 480                      # canvas, width of the left panel
 BG, TXT, MUTED, ACC, PATH, BOARD = (20, 17, 14), (232, 228, 222), (150, 146, 140), (70, 190, 255), (60, 140, 255), (72, 112, 150)
 RED = (40, 40, 235)
+RES = "walkaround"          # results folder under methods/; "walkaround_length" for a marker-free run (--scale-from)
+SHIFT = (0.0, 0.0)          # marker-free frame: board mm of the surface patch's lower-left corner, subtracted so the patch starts at 0,0
+BLIND = False
 
 
 # ------------------------------------------------------------------ geometry helpers
@@ -102,14 +105,17 @@ def frame_no(name):
     return int(Path(name).stem.rsplit("_", 1)[1])
 
 
-def load_geometry(run, points=True):
+def load_geometry(run, points=True, scale_from=None):
     """Poses in board mm (tag fit, as walkaround.py) and, if `points`, the COLMAP sparse points (needs pycolmap)."""
     out = run / "methods" / "walkaround"
     sfm = json.loads((out / "sfm.json").read_text())
-    markers, msize = wk.load_markers(wk.load_json(wk.find_board(str(run))), None)
-    targets = wk.load_targets(str(run))
+    if scale_from:
+        markers, msize, targets = {}, 0.0, []
+    else:
+        markers, msize = wk.load_markers(wk.load_json(wk.find_board(str(run))), None)
+        targets = wk.load_targets(str(run))
     img_dir = Path(sfm["image_dir"]) if os.path.isabs(sfm["image_dir"]) else run / sfm["image_dir"]
-    det = wk.make_detector()
+    det = None if scale_from else wk.make_detector()
     poses, cams, obs = {}, {}, {}
     for im in sfm["images"]:
         M = np.array(im["cam_from_world"], float)
@@ -119,13 +125,23 @@ def load_geometry(run, points=True):
     for n in names:                                  # same tag fit as walkaround.py, so the frames line up exactly
         g, sc = wk.read_gray(str(img_dir / n), 2400)
         cams[n] = wk.cv_camera(sfm["cameras"][cam_of[n]], sc)
-        d = {i: c for i, c in wk.detect_tags(det, g).items() if i in markers}
+        d = {i: c for i, c in wk.detect_tags(det, g).items() if i in markers} if det else {}
         if d:
             obs[n] = d
-    fit = wk.fit_similarity(obs, poses, cams, markers, msize, sorted(obs), 1.5)
-    if not fit["ok"]:
-        raise SystemExit("the tag fit failed; run walkaround.py first and check its messages")
-    s, R, T = fit["scale_mm_per_unit"], fit["R"], fit["T"]
+    if scale_from:                                   # no tags: the frame walkaround.py --scale-from used (RANSAC seed 0, so identical)
+        global SHIFT, BLIND
+        cen = np.array([-poses[n][0].T @ poses[n][1] for n in names])
+        s, R, T, plane = wk.frame_from_length(wk.load_json(scale_from), wk.read_points3d(str(out / "colmap" / "sparse")), cen, None)
+        x0, y0, x1, y1 = plane["extent_mm"]
+        SHIFT, BLIND = (x0, y0), True
+        T = T - np.array([x0, y0, 0.0])
+        fit, brd = {}, [x1 - x0, y1 - y0]
+    else:
+        fit = wk.fit_similarity(obs, poses, cams, markers, msize, sorted(obs), 1.5)
+        if not fit["ok"]:
+            raise SystemExit("the tag fit failed; run walkaround.py first and check its messages")
+        s, R, T = fit["scale_mm_per_unit"], fit["R"], fit["T"]
+        brd = json.loads((run / "targets.json").read_text()).get("board_size_mm") or [333.4, 349.3]
     pose_b = {}
     for n in names:
         Rc, tc = poses[n]
@@ -147,21 +163,20 @@ def load_geometry(run, points=True):
         X = s * (np.array(X) @ R.T) + T
     else:
         X, C, F = np.zeros((0, 3)), np.zeros((0, 3)), []
-    box = (X[:, 0] > -80) & (X[:, 0] < 420) & (X[:, 1] > -80) & (X[:, 1] < 450) & (X[:, 2] > -60) & (X[:, 2] < 400)
+    box = (X[:, 0] > -80) & (X[:, 0] < brd[0] + 90) & (X[:, 1] > -80) & (X[:, 1] < brd[1] + 100) & (X[:, 2] > -60) & (X[:, 2] < 400)
     order = np.argsort(np.array(F)[box], kind="stable")
-    brd = json.loads((run / "targets.json").read_text()).get("board_size_mm") or [333.4, 349.3]
     return dict(names=names, f=np.array([frame_no(n) for n in names]), centers=centers, axes=axes, pose_b=pose_b,
                 cams=sfm["cameras"], cam_of=cam_of, pts=X[box][order], col=np.array(C)[box][order].astype(np.uint8),
                 pt_f=np.array(F)[box][order], markers=markers, msize=msize, targets=targets, board=brd,
-                img_dir=img_dir, fit=fit, n_cams=len(names), out=out)
+                img_dir=img_dir, fit=fit, n_cams=len(names), out=(run / "methods" / RES) if scale_from else out)
 
 
 def smooth_height(run, XY, sigma=1.3, lo=-3.0, hi=12.0):
     """Height above the local board (mm) at board points XY from heightmap.npz: low-score cells 0, smoothed."""
-    z = np.load(run / "methods" / "walkaround" / "heightmap.npz")
+    z = np.load(run / "methods" / RES / "heightmap.npz")
     rel = np.where(z["active"] & (z["score"] >= 0.4), z["rel"], 0.0)
     rel = cv2.GaussianBlur(np.clip(rel, lo, hi).astype(np.float32), (0, 0), sigma)
-    xs, ys = z["xs"], z["ys"]
+    xs, ys = z["xs"] - SHIFT[0], z["ys"] - SHIFT[1]
     mx = ((XY[:, 0] - xs[0]) / (xs[1] - xs[0])).astype(np.float32)
     my = ((XY[:, 1] - ys[0]) / (ys[1] - ys[0])).astype(np.float32)
     return cv2.remap(rel, mx.reshape(1, -1), my.reshape(1, -1), cv2.INTER_LINEAR, borderValue=0).ravel()
@@ -220,8 +235,8 @@ def fmt_t(f):
 def surface_stage(vw, run, g, hs, left, hold_s, fps, ex_max=4.0):
     """The raw plane-sweep height map as a turbo-coloured 3D mesh: it rises out of the board, then turns.
     Each bolt is labelled 'id caliper->scan' (mm). Cells the sweep did not score are dark and flat."""
-    z = np.load(run / "methods" / "walkaround" / "heightmap.npz")
-    xs, ys, act = z["xs"], z["ys"], z["active"]
+    z = np.load(run / "methods" / RES / "heightmap.npz")
+    xs, ys, act = z["xs"] - SHIFT[0], z["ys"] - SHIFT[1], z["active"]
     rel = np.clip(z["rel"], -3.0, 12.0)
     ny, nx = rel.shape
     X, Y = np.meshgrid(xs, ys)
@@ -234,11 +249,11 @@ def surface_stage(vw, run, g, hs, left, hold_s, fps, ex_max=4.0):
     box = np.array([[x, y, zz] for x in (0, bw) for y in (0, bh) for zz in (0, 12 * ex_max)], float)
     rect = (LW, 70, SIZE[0] - LW, SIZE[1] - 130)
     sc = min(Proj(view_matrix(a, 34), box, rect).sc for a in np.linspace(-35, 25, 13))
-    est = {t["id"]: t for t in json.loads((g["out"] / "heights.json").read_text())["targets"]}
+    est = {} if BLIND else {t["id"]: t for t in json.loads((g["out"] / "heights.json").read_text())["targets"]}
     idx = np.arange(ny * nx).reshape(ny, nx)
     i00, i10, i11, i01 = idx[:-1, :-1].ravel(), idx[1:, :-1].ravel(), idx[1:, 1:].ravel(), idx[:-1, 1:].ravel()
     total, n_rise = int(hold_s * fps), min(15, int(hold_s * fps) // 3)
-    missed = hs["mean_abs_error_mm"] > 1.0
+    missed = (not BLIND) and hs["mean_abs_error_mm"] > 1.0
     for i in range(total):
         ex = ex_max * min(1.0, (i + 1) / n_rise)
         az = -35 + 60 * max(0, i - n_rise) / max(1, total - n_rise)
@@ -260,15 +275,16 @@ def surface_stage(vw, run, g, hs, left, hold_s, fps, ex_max=4.0):
                 put(c, f"{t['id']}  {t['measured_mm']:.1f}->{e['est_height_mm']:.1f}", (int(uu[0]) - 30, int(vv[0]) - 6), 0.4)
         put(c, "RECONSTRUCTION", (LW + 16, 38), 0.65)
         put(c, f"Plane-sweep height map, {ex_max:g}x exaggerated, label = caliper->scan (mm)", (LW + 16, 58), 0.42, MUTED)
-        put(c, ("Run missed its target: " if missed else "") + f"mean error {hs['mean_abs_error_mm']:.2f} mm, "
+        put(c, "Marker-free: scale from the credit card, no targets to score against" if BLIND else
+               ("Run missed its target: " if missed else "") + f"mean error {hs['mean_abs_error_mm']:.2f} mm, "
                f"bias {hs['mean_error_mm']:+.2f} mm", (LW + 16, SIZE[1] - 18), 0.5, PATH)
         vw.write(c)
 
 
 # ------------------------------------------------------------------ render
-def render(run, out, tail_s=10.0, every=1, fps=10, ppm=2, hold_s=8.0, red_mm=None):
+def render(run, out, tail_s=10.0, every=1, fps=10, ppm=2, hold_s=8.0, red_mm=None, scale_from=None):
     t0 = time.time()
-    g = load_geometry(run)
+    g = load_geometry(run, scale_from=scale_from)
     print(f"loaded: {g['n_cams']} cameras, {len(g['pts'])} points ({time.time() - t0:.0f} s)")
     frames = sorted((run / "frames").glob("*.jpg"))[::max(1, every)]
     bw, bh = g["board"]
@@ -310,7 +326,7 @@ def render(run, out, tail_s=10.0, every=1, fps=10, ppm=2, hold_s=8.0, red_mm=Non
         put(c, f"3D points {n:,}    cameras placed {k}/{g['n_cams']}", (LW + 16, SIZE[1] - 18), 0.5, ACC)
         vw.write(c)
     print(f"build-up: {len(frames)} frames ({time.time() - t0:.0f} s)")
-    hs = json.loads((g["out"] / "heights.json").read_text())["summary"]
+    hs = None if BLIND else json.loads((g["out"] / "heights.json").read_text())["summary"]
     if hold_s > 0:
         surface_stage(vw, run, g, hs, c[:, :LW].copy(), hold_s, fps)
         print(f"height surface: {int(hold_s * fps)} frames ({time.time() - t0:.0f} s)")
@@ -340,6 +356,7 @@ def render(run, out, tail_s=10.0, every=1, fps=10, ppm=2, hold_s=8.0, red_mm=Non
     shade = ((-dzdx * lx - dzdy * ly + lz) / np.sqrt(1 + dzdx ** 2 + dzdy ** 2) / lz).clip(0.5, 1.6)
     P = np.column_stack([gx_mm[keep], gy_mm[keep], zg[keep]])
     cands = json.loads((g["out"] / "candidates.json").read_text())["candidates"]
+    cands = [dict(k, x_mm=k["x_mm"] - SHIFT[0], y_mm=k["y_mm"] - SHIFT[1]) for k in cands]
     base = cmap[gv[keep], gu[keep]].astype(float)
     if red_mm is not None:
         red = red_mask(P[:, :2], hg[keep], cands, red_mm)
@@ -380,7 +397,8 @@ def render(run, out, tail_s=10.0, every=1, fps=10, ppm=2, hold_s=8.0, red_mm=Non
         put(c, "PANEL COLOUR POINT MAP (3D)", (LW + 16, 38), 0.65)
         put(c, f"{len(P):,} points, coloured from the recording; height from the plane sweep, smoothed, x4, shaded",
             (LW + 16, 58), 0.42, MUTED)
-        put(c, f"indicative, not measured: mean height error {hs['mean_abs_error_mm']:.1f} mm on the bolts, "
+        put(c, "indicative, not measured: marker-free run, scale from the credit card, no bolts to score" if BLIND else
+               f"indicative, not measured: mean height error {hs['mean_abs_error_mm']:.1f} mm on the bolts, "
                f"bias {hs['mean_error_mm']:+.1f} mm", (LW + 16, SIZE[1] - 18), 0.45, ACC)
         vw.write(c)
     vw.release()
@@ -401,12 +419,16 @@ def main():
     ap.add_argument("--every", type=int, default=1, help="keep every Nth extracted frame (preview)")
     ap.add_argument("--hold", type=float, default=8.0, help="seconds of raw height-surface view (0 = skip)")
     ap.add_argument("--red-mm", type=float, help="paint bumps estimated at this height or more red (score's --min-est)")
+    ap.add_argument("--scale-from", help="marker-free run: the ref_scale.json / length_scale.json that walkaround.py --scale-from used "
+                    "(results read from methods/walkaround_length)")
     ap.add_argument("--src-fps", type=float, default=30.0, help="frame rate the frame numbers count in (for the clock)")
     a = ap.parse_args()
-    global VIDEO_FPS
+    global VIDEO_FPS, RES
     VIDEO_FPS = a.src_fps
+    if a.scale_from:
+        RES = "walkaround_length"
     run = Path(a.run)
-    render(run, Path(a.out) if a.out else run / "reconstruction_replay.mp4", a.tail, a.every, hold_s=a.hold, red_mm=a.red_mm)
+    render(run, Path(a.out) if a.out else run / "reconstruction_replay.mp4", a.tail, a.every, hold_s=a.hold, red_mm=a.red_mm, scale_from=a.scale_from)
 
 
 if __name__ == "__main__":

@@ -485,12 +485,49 @@ def estimate_target(xs, ys, h, s, tx, ty, min_score, search_r, bg_r):
             "n_valid_cells": int(valid.sum())}
 
 
-def blind_candidates(xs, ys, h, s, skip, grid_mm, min_height, min_score, ref_win_mm, min_cells):
+def rect_mask(box, Xg, Yg, margin_mm=0.0):
+    """Grid cells inside a rectangle given by its 4 corners in order (board mm, xy), grown by margin_mm (shrunk if negative)."""
+    p = np.asarray(box, float)[:, :2]
+    e1, e2 = p[1] - p[0], p[3] - p[0]
+    d = np.stack([Xg - p[0, 0], Yg - p[0, 1]], -1)
+    a, b = d @ e1 / (e1 @ e1), d @ e2 / (e2 @ e2)
+    m1, m2 = margin_mm / np.linalg.norm(e1), margin_mm / np.linalg.norm(e2)
+    return (a >= -m1) & (a <= 1 + m1) & (b >= -m2) & (b <= 1 + m2)
+
+
+def bowl_surface(xs, ys, h, ok, trim=2.0, iters=8):
+    """Smooth background of a height map: a quadratic z(x, y) fitted to the cells in `ok`, refitted without the cells more than
+    `trim` standard deviations off it (bumps, dips). The plane sweep of a flat board comes out bowl-shaped (lens-model error
+    in the SfM), a few mm over the patch. Returns the surface on the whole grid, and the fit's residual std (mm).
+    ponytail: a global quadratic, so a board that is truly curved is flattened too; blind --scale-from runs only."""
+    X, Y = np.meshgrid(xs - xs.mean(), ys - ys.mean())
+    A = np.stack([np.ones_like(X), X, Y, X * X, X * Y, Y * Y], -1)
+    m, sd = ok & np.isfinite(h), 0.0
+    if m.sum() < 30:
+        return np.full(h.shape, float(np.nanmedian(h[ok])) if ok.any() else 0.0), 0.0
+    for _ in range(iters):
+        c = np.linalg.lstsq(A[m], h[m], rcond=None)[0]
+        r = h - A @ c
+        sd = float(np.std(r[m]))
+        m = ok & np.isfinite(h) & (np.abs(r) < trim * sd)
+        if m.sum() < 30:
+            break
+    return A @ c, sd
+
+
+def blind_candidates(xs, ys, h, s, skip, grid_mm, min_height, min_score, ref_win_mm, min_cells, bowl_out=None):
+    """bowl_out None: height above the local median (window ref_win_mm). A bool grid: height above a quadratic bowl fitted
+    to the scored cells outside that grid (the card, which is not board). Returns candidates, rel, info."""
     valid = np.isfinite(h) & (s >= min_score)
     glob = float(np.median(h[valid])) if valid.any() else 0.0
     hh = np.where(valid, h, glob)
-    win = max(3, int(round(ref_win_mm / grid_mm)) | 1)
-    ref = ndi.median_filter(hh, size=win, mode="nearest")
+    info = {}
+    if bowl_out is not None:
+        ref, sd = bowl_surface(xs, ys, np.where(valid, h, np.nan), valid & ~bowl_out)
+        info = {"bowl_mm": float(np.ptp(ref[valid])) if valid.any() else 0.0, "bowl_fit_std_mm": sd}
+    else:
+        win = max(3, int(round(ref_win_mm / grid_mm)) | 1)
+        ref = ndi.median_filter(hh, size=win, mode="nearest")
     # no smoothing here: a bolt head is only 2-3 cells wide at this grid, and a 3x3 median erases it.
     # Isolated single-cell spikes are dropped by the min_cells test below instead.
     rel = np.where(valid, h - ref, 0.0)
@@ -509,7 +546,7 @@ def blind_candidates(xs, ys, h, s, skip, grid_mm, min_height, min_score, ref_win
         cands.append({"x_mm": float(np.sum(xs[xx] * w) / wsum), "y_mm": float(np.sum(ys[yy] * w) / wsum),
                       "score": float(s[cells].mean()), "est_height_mm": float(w.max()), "image": None})
     cands.sort(key=lambda c: -c["est_height_mm"])
-    return cands, rel
+    return cands, rel, info
 
 
 # ------------------------------------------------------------------------ outputs
@@ -547,8 +584,10 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
         min_height=2.0, ref_win_mm=40.0, search_r=7.0, bg_r=9.0, marker_mm=None, marker_margin=3.0,
         dict_name="DICT_4X4_50", max_tag_images=None, max_tag_rms=3.0, min_tag_angle=1.5,
         region=None, margin_mm=25.0, flat_std=1.0, verbose=True, views_override=None, view_range=None,
-        length_scale=None, anchor_ids=None):
+        length_scale=None, anchor_ids=None, bowl=None, card_margin_mm=5.0):
     say = print if verbose else (lambda *a, **k: None)
+    if bowl is None:                                   # default: on for marker-free runs, off where a board layout gives the reference
+        bowl = bool(length_scale) and not anchor_ids
     if ndi is None:
         raise SystemExit("scipy is required (pip install scipy)")
     t0 = time.time()
@@ -585,7 +624,7 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
         if d:
             obs[n] = d
     tagged = sorted(obs)
-    inlier_xy = None
+    inlier_xy = card_box = None
     if length_scale:
         anchor = None
         if anchor_ids:
@@ -595,8 +634,10 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
                 raise SystemExit(f"--anchor-ids {missing} are not in targets.json")
             anchor = (tg[anchor_ids[0]], tg[anchor_ids[1]])
         cen = np.array([-poses_sfm[n][0].T @ poses_sfm[n][1] for n in names])
-        s, R, T, plane = frame_from_length(load_json(length_scale), read_points3d(os.path.join(out_dir, "colmap", "sparse")),
-                                           cen, anchor)
+        ls = load_json(length_scale)
+        s, R, T, plane = frame_from_length(ls, read_points3d(os.path.join(out_dir, "colmap", "sparse")), cen, anchor)
+        if ls.get("outline_units"):                    # a credit card on the surface: where it lies in this frame, board mm
+            card_box = s * np.array(ls["outline_units"], float) @ R.T + T
         say(f"measured-length scale {s:.4f} mm per SfM unit (no tags used); board plane from {plane['plane_points']} of "
             f"{plane['plane_candidates']} COLMAP points, rms {plane['plane_rms_mm']:.2f} mm")
         inlier_xy = plane.pop("inlier_xy")
@@ -712,7 +753,21 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
         active = (seen_g >= cov_views) & ~skip
         heights_b = np.arange(h_min, h_max + 1e-9, step_b)
         h, sc, nv, seen = height_map(views, xs_b, ys_b, heights_b, offs, skip=~active, **kw)
-        cands, rel = blind_candidates(xs_b, ys_b, h, sc, skip, grid_mm, min_height, min_score, ref_win_mm, 2)
+        card_m = card_in = None
+        if card_box is not None:
+            card_m = rect_mask(card_box, Xg, Yg, card_margin_mm)       # card and its rim: never a bump, never part of the bowl fit
+            card_in = rect_mask(card_box, Xg, Yg, -card_margin_mm) & active
+        cands, rel, binfo = blind_candidates(xs_b, ys_b, h, sc, skip if card_m is None else skip | card_m, grid_mm, min_height,
+                                             min_score, ref_win_mm, 2, bowl_out=(card_m if card_m is not None else np.zeros_like(skip)) if bowl else None)
+        if binfo:
+            say(f"bowl removed: the sweep's background curves {binfo['bowl_mm']:.1f} mm over the patch (fit scatter {binfo['bowl_fit_std_mm']:.2f} mm)")
+        cchk = None
+        if card_in is not None and (card_in & (sc >= min_score)).sum() >= 10:
+            v = rel[card_in & (sc >= min_score)]
+            cchk = {"expected_mm": float(ls["thickness_mm"]), "median_mm": float(np.median(v)), "p25_mm": float(np.percentile(v, 25)),
+                    "p75_mm": float(np.percentile(v, 75)), "cells": int(v.size), "bowl_removed": bool(bowl)}
+            say(f"card check: its surface reads {cchk['median_mm']:.2f} mm above the board (middle half {cchk['p25_mm']:.2f} to {cchk['p75_mm']:.2f}); "
+                f"true thickness {cchk['expected_mm']:.2f} mm")
         cov_ids = []
         for t in targets:
             d = np.hypot(Xg - t["x"], Yg - t["y"]) <= 5.0
@@ -720,6 +775,10 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
                 cov_ids.append(t["id"])
         result["candidates"] = {"candidates": cands, "covered_targets": cov_ids,
                                 "covered_area_cm2": float(active.sum() * grid_mm ** 2 / 100.0)}
+        if binfo:
+            result["candidates"]["bowl"] = binfo
+        if cchk:
+            result["candidates"]["card_check"] = cchk
         np.savez_compressed(os.path.join(res_dir, "heightmap.npz"), xs=xs_b, ys=ys_b, h=h, score=sc,
                             n_views=nv, rel=rel, active=active)
         say(f"blind done: {len(cands)} candidate(s), {active.sum()} cells scored ({time.time() - t0:.0f} s)")
@@ -780,13 +839,16 @@ def main(argv=None):
     ap.add_argument("--scale-from", help="length_scale.json: scale from a measured length, no tags (outputs to methods/walkaround_length)")
     ap.add_argument("--anchor-ids", nargs=2, metavar=("A_ID", "B_ID"),
                     help="with --scale-from: the targets.json ids at tapped points A and B, to put the frame on the board layout")
+    ap.add_argument("--no-bowl", action="store_true",
+                    help="marker-free blind runs subtract a fitted quadratic bowl from the height map; this keeps the old local-median reference")
     a = ap.parse_args(argv)
     if a.anchor_ids and not a.scale_from:
         ap.error("--anchor-ids only goes with --scale-from")
     run(a.run, board=a.board, mode=a.mode, max_views=a.max_views, max_width=a.max_width,
         min_score=a.min_score, min_height=a.min_height, grid_mm=a.grid_mm, patch_mm=a.patch_mm,
         max_tag_images=a.max_tag_images, marker_mm=a.marker_mm, dict_name=a.dict_name, region=a.region,
-        h_min=a.h_min, h_max=a.h_max, view_range=a.view_range, length_scale=a.scale_from, anchor_ids=a.anchor_ids)
+        h_min=a.h_min, h_max=a.h_max, view_range=a.view_range, length_scale=a.scale_from, anchor_ids=a.anchor_ids,
+        bowl=False if a.no_bowl else None)
 
 
 if __name__ == "__main__":
