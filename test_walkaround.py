@@ -284,6 +284,32 @@ def test_bowl_and_card():
           f"bowl {info['bowl_mm']:.1f} mm removed, card reads {np.median(rel[inner]):.2f} mm (true 0.76)")
 
 
+def test_card_flatten():
+    """A card reading 2.3 mm (true 0.76) with a 12 mm ridge across its middle (the stripe), a few unscored holes and a
+    one-cell spike: all of it goes flat at the card's median. Cells outside the card are untouched, and a card with too few
+    scored cells is left alone."""
+    g = 3.0
+    xs, ys = np.arange(-60, 60, g), np.arange(-60, 60, g)
+    X, Y = np.meshgrid(xs, ys)
+    box = np.array([[-30, -40], [30, -40], [30, 40], [-30, 40]], float)
+    inside = rect_mask_t(box, X, Y, -5.0)
+    rel = np.where(inside, 2.3, 0.0)
+    rel[(np.abs(X + 12) < 5) & (np.abs(Y) < 14) & inside] = 12.0                                  # the ridge, ~20 % of the card
+    rel[(X == X[0, 20]) & (Y == Y[10, 0]) & inside] = 9.0
+    scored = np.ones(rel.shape, bool)
+    scored[(np.abs(X - 15) < 4) & (np.abs(Y - 20) < 4)] = False                                    # unscored holes read 0 in rel
+    rel[~scored] = 0.0
+    before = rel.copy()
+    out, plat, info = wa.flatten_known_flat(rel, inside, scored)
+    assert abs(plat - 2.3) < 1e-9, plat
+    assert np.all(out[inside] == plat) and np.array_equal(out[~inside], before[~inside]), "card not flat or board touched"
+    assert info["cells_over_tol"] > 10 and info["worst_raw_mm"] > 8, info
+    same, none, _ = wa.flatten_known_flat(rel, inside, np.zeros(rel.shape, bool))
+    assert none is None and np.array_equal(same, rel), "too few scored cells: must change nothing"
+    print(f"ok card flatten: {info['cells_over_tol']} of {info['flattened_cells']} card cells were off by more than 1 mm "
+          f"(worst {info['worst_raw_mm']:.0f} mm); all now {plat:.2f} mm, board cells unchanged")
+
+
 def rect_mask_t(box, X, Y, m):
     return wa.rect_mask(np.c_[box, np.zeros(len(box))], X, Y, m)
 
@@ -294,6 +320,7 @@ def main():
     test_parsers()
     test_length_frame()
     test_bowl_and_card()
+    test_card_flatten()
     tex, bolt_tex = build_scene()
     poses = camera_ring()
     test_engine_known_poses(poses, tex, bolt_tex)

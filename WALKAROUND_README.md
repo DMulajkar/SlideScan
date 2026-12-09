@@ -71,6 +71,12 @@ My starting thresholds (guesses, set before any real run): mean absolute error u
 try Metashape on the same frames, then the known-pose triangulation (option A in the bench-test plan).
 A target with a low score or "no local board" had nothing to match; add texture and refilm before blaming the method.
 
+## Check the video first (added 2026-11-30)
+`python methods/capture_check.py video.MOV` (add `--no-markers` for length-scale runs, `--report` for the raw numbers) looks at the video in seconds,
+before COLMAP, and says what to redo with the seconds affected: too fast, blurry, frames not overlapping, too little sideways travel,
+plain board, markers seen too rarely, too short. Exit code 1 means redo. `--selftest` is its self-test (synthetic video only). Every
+threshold is a guess from the filming advice above; compare the `--report` numbers on your good and bad videos and move the constants at the top of the file.
+
 ## What to do when it stops
 | Message | Meaning |
 |---|---|
@@ -118,6 +124,10 @@ Added 2026-11-13: `--red-mm 5.5` paints red, on the 3D colour map and its rings,
 score's `--min-est` cut). The whole bump as drawn turns red: smoothed height 1 mm or more within 10 mm of such a candidate. `--src-fps` sets the clock when the frame numbers
 count a resampled video (the web job's HDR path: 10). ffmpeg must be on PATH for H.264; without it the file is MPEG-4 Part 2, which
 browsers do not play (tex1's 2026-11-11 replay is one).
+Added 2026-12-02: `replay.py runs/<run> --scale-from runs/<run>/methods/walkaround/ref_scale.json` renders a marker-free run (made by
+`walkaround.py --scale-from`, results in `methods/walkaround_length/`). It rebuilds the same card-scaled frame (the RANSAC seed is fixed), draws the fitted
+surface patch instead of the board, and has no markers, bolts or error line (it says so on screen). `panel_topdown_map.png` is overwritten by whichever run
+rendered last. Tested on one run only (IMG_3036, card scale); `test_replay.py` still passes but does not cover this mode.
 Other flags worth knowing: `walkaround_sfm.py --threads N` (4 on 4K frames), `walkaround.py --h-min/--h-max` (default -3..16 mm),
 `walkaround.py --max-views N` (frames in the height sweep, default 30; 10 and 15 failed on tex1 and tex2, 60 and 100 added nothing) and
 `--view-range LO HI` (take those views from only that fraction of the video, to test how little footage is enough),
@@ -158,8 +168,37 @@ quarter 1.75 mm; heads 0) and the scale re-read once. It stops with a plain reas
 `length_scale.json`, so `walkaround.py --scale-from` takes it as is (blind mode, one plane, outputs in `methods/walkaround_length/`).
 Circles come from OpenCV's Hough search and are then fitted as ellipses on the strongest edge; cards use `card_scale.detect_card`.
 
+### Card check without COLMAP (`methods/card_check.py`, 2026-12-02)
+New file, nothing existing changed. Quick test of the card idea on one video that shows a card and a printed marker: the card's four corners give a pixel -> mm homography
+(everything is on one plane), the marker is measured through it and compared with its known size.
+```
+python methods/card_check.py VIDEO_OR_FOLDER [--marker-mm 38.3] [--every 6] [--card-mm 85.60 53.98] [--gate 0.10] [--window 0.10]
+python methods/card_check.py --selftest
+```
+Two card finders are tried per frame (`card_scale.detect_card`, and a saturation-based one that masks the markers' white paper); the one that makes the marker most
+square is used. A reading counts if the marker comes out square (`--gate`) and lies within `--window` of the median of the others (a wrong outline can still look
+square at a wrong size; the median does not use the marker size). Prints readings tried/kept, mean/median/spread and error against `--marker-mm`; writes `card_check.json`.
+**Tested:** rendered scene (card 38.19 vs 38.30 mm true; a card 5% too big reads 5.3% small, as it should; no card gives no kept reading), and one real video
+(IMG_3036.MOV, iPhone, 4K, hand-held, `--every 3`): 81 of 358 marker readings kept, mean 38.50 mm vs the calipered 38.3 (+0.5%), spread 2.5% per frame, markers ID 0 and 3.
+**Not tested / limits:** only that one video and board; the card size is nominal (not calipered); no lens-distortion correction; the saturation threshold is tuned on one tan
+board; only about a fifth of readings pass (card often cut by the frame edge); the gate favours good frames; the marker size is assumed to be the 2026-10-14 sheets.
+
 **Tested (synthetic only):** rendered boards with a card, a coin (plus three decoy discs) or six screw heads, ten views, a noisy sparse point cloud with
 15% clutter: scale within 0.05% for all three (60 readings for the heads; the coin's 30 mm decoy disc was seen nearly as often and raised the warning).
 Without the thickness lift a coin reads 0.7% off. **Not tested:** a real card, coin or screw head (glare, wear, similar colours, blur), real COLMAP
 points and poses, a curved surface, a head standing off the surface, the web job end to end with COLMAP. The screw-head sizes on the web page come
 from catalogue listings, not from slides.
+
+## Bent or blurred tags: rescue (added 2026-12-08)
+`detect_tags(detector, gray, expect)` (walkaround.py and replay.py pass the layout's ids) looks again for any expected id the
+standard detector missed: `rescue_bent_tags` keeps nested quads (OpenCV otherwise keeps the paper outline and drops the bent
+marker's own square) and decodes each under 242 bend hypotheses (homography plus a parabolic sag offset). It accepts only an
+expected id with a black border, exact bits, clean cells and 3 agreeing hypotheses. Detector settings alone did not help
+(96 combinations, 22 of 42 in every one).
+`python test_marker_curve.py` (synthetic 40 mm marker on a cylinder, camera tilted across the bend): standard 22 of 42 cases,
+with the rescue 33 of 42, rescued corners within 1 px. `python test_marker_curve.py --real runs/...` asks the rescue for the
+45 ids that are not on the board: 0 false markers in 613 real frames. On tex1/tex2 it added 3 and 1 tagged frames (blurred
+markers); tag-fit scale moved 0.001% and 0.013%.
+Not handled: glare (a saturated spot a fifth of the marker wide hides it either way; print on matte paper), very tight bends
+seen steeply (R 40 mm past 45 degrees, R 25 mm past 30). The tag fit still assumes the four corners of each marker lie on one
+flat board, and `--surface` still needs `--scale-from`.

@@ -125,7 +125,7 @@ def load_geometry(run, points=True, scale_from=None):
     for n in names:                                  # same tag fit as walkaround.py, so the frames line up exactly
         g, sc = wk.read_gray(str(img_dir / n), 2400)
         cams[n] = wk.cv_camera(sfm["cameras"][cam_of[n]], sc)
-        d = {i: c for i, c in wk.detect_tags(det, g).items() if i in markers} if det else {}
+        d = {i: c for i, c in wk.detect_tags(det, g, markers).items() if i in markers} if det else {}
         if d:
             obs[n] = d
     if scale_from:                                   # no tags: the frame walkaround.py --scale-from used (RANSAC seed 0, so identical)
@@ -174,7 +174,8 @@ def load_geometry(run, points=True, scale_from=None):
 def smooth_height(run, XY, sigma=1.3, lo=-3.0, hi=12.0):
     """Height above the local board (mm) at board points XY from heightmap.npz: low-score cells 0, smoothed."""
     z = np.load(run / "methods" / RES / "heightmap.npz")
-    rel = np.where(z["active"] & (z["score"] >= 0.4), z["rel"], 0.0)
+    card = z["card"] if "card" in z.files else False        # the card is flattened in walkaround.py: show it, holes included
+    rel = np.where((z["active"] & (z["score"] >= 0.4)) | card, z["rel"], 0.0)
     rel = cv2.GaussianBlur(np.clip(rel, lo, hi).astype(np.float32), (0, 0), sigma)
     xs, ys = z["xs"] - SHIFT[0], z["ys"] - SHIFT[1]
     mx = ((XY[:, 0] - xs[0]) / (xs[1] - xs[0])).astype(np.float32)

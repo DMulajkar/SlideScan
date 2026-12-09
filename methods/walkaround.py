@@ -188,11 +188,70 @@ def make_detector(dict_name="DICT_4X4_50"):
     return cv2.aruco.ArucoDetector(d, p)
 
 
-def detect_tags(detector, gray):
+def detect_tags(detector, gray, expect=None):
+    """{id: (4,2) corners}. With `expect` (the layout's ids), an expected id the standard detector missed is looked
+    for again by rescue_bent_tags (a marker bent over a curve, or blurred)."""
     corners, ids, _ = detector.detectMarkers(gray)
-    if ids is None:
-        return {}
-    return {int(i): c.reshape(4, 2).astype(float) for i, c in zip(ids.ravel(), corners)}
+    out = {} if ids is None else {int(i): c.reshape(4, 2).astype(float) for i, c in zip(ids.ravel(), corners)}
+    missing = set(expect or ()) - set(out)
+    if missing:
+        out.update(rescue_bent_tags(gray, detector.getDictionary(), missing))
+    return out
+
+
+# Bent-tag rescue (added 2026-12-08). Cell sample points: 5x5 per cell in the middle half of each of the 6x6 cells.
+_RS = (np.arange(6)[:, None] + 0.25 + 0.5 * np.arange(5)[None] / 4) / 6
+_RA = np.broadcast_to(_RS[None, :, None, :], (6, 6, 5, 5)).reshape(-1)
+_RB = np.broadcast_to(_RS[:, None, :, None], (6, 6, 5, 5)).reshape(-1)
+_RDX, _RDY = [g.ravel() for g in np.meshgrid(*[np.arange(-0.2, 0.2001, 0.04)] * 2)]
+_RCANON = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
+
+
+def rescue_bent_tags(gray, dictionary, expect, min_votes=3):
+    """Find markers whose square a bend has warped too far for the homography decode.
+
+    The standard detector drops a bent marker's own square in favour of the paper outline around it (nested quads are
+    grouped), and its homography samples the wrong cells. Here nested quads are kept, and each is decoded under 242
+    hypotheses: homography + D * 4g(1-g), g the position across the bend (either marker axis), D a sag offset in the
+    image (up to 0.2 marker sides each way). Accepted only for an id in `expect`, with an all-black border, exact
+    inner bits, every cell clearly black or white, and >= min_votes hypotheses agreeing.
+    Checked 2026-12-08: synthetic bent markers 22 -> 33 of 42 cases (test_marker_curve.py); 613 real frames, 45 ids
+    that are not on the board: none found. ponytail: a parabolic sag, so very tight bends seen at a steep tilt are
+    still missed; a full cylinder fit would go further."""
+    p = cv2.aruco.DetectorParameters()
+    p.minGroupDistance = 0.0
+    p.minMarkerDistanceRate = 0.0
+    quads = cv2.aruco.ArucoDetector(dictionary, p).detectMarkers(gray)[2]
+    out = {}
+    for q in quads:
+        q = q.reshape(4, 2).astype(np.float32)
+        if np.linalg.norm(np.roll(q, -1, 0) - q, axis=1).min() < 24:       # under 4 px per cell
+            continue
+        H = cv2.getPerspectiveTransform(_RCANON, q)
+        e1, e2 = ((q[1] - q[0]) + (q[2] - q[3])) / 2, ((q[3] - q[0]) + (q[2] - q[1])) / 2
+        base = np.stack([_RA, _RB, np.ones_like(_RA)], 1) @ H.T
+        base = base[:, :2] / base[:, 2:]
+        D = _RDX[:, None] * e1 + _RDY[:, None] * e2
+        P = np.concatenate([base[None] + (4 * g * (1 - g))[None, :, None] * D[:, None] for g in (_RA, _RB)]).astype(np.float32)
+        v = cv2.remap(gray, P[..., 0], P[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
+        m = v.reshape(len(P), 6, 6, 25).mean(-1)
+        lo, hi = m.min((1, 2)), m.max((1, 2))
+        th = ((lo + hi) / 2)[:, None, None]
+        b = m > th
+        border = b[:, 0].any(1) | b[:, -1].any(1) | b[:, :, 0].any(1) | b[:, :, -1].any(1)
+        clean = (np.abs(m - th) >= 0.2 * (hi - lo)[:, None, None]).all((1, 2))
+        votes = {}
+        for k in np.nonzero((hi - lo >= 40) & clean & ~border)[0]:
+            ok, mid, rot = dictionary.identify(b[k, 1:-1, 1:-1].astype(np.uint8), 0.0)
+            if ok and mid in expect:
+                votes[(mid, rot)] = votes.get((mid, rot), 0) + 1
+        if votes:
+            (mid, rot), n = max(votes.items(), key=lambda kv: kv[1])
+            if n >= min_votes and mid not in out:
+                c = np.roll(q, rot, 0).reshape(-1, 1, 2)
+                cv2.cornerSubPix(gray, c, (5, 5), (-1, -1), (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.1))
+                out[int(mid)] = c.reshape(4, 2).astype(float)
+    return out
 
 
 def marker_corners_board(cx, cy, s):
@@ -373,8 +432,11 @@ def patch_offsets(patch_mm, patch_n):
     return np.stack([ox.ravel(), oy.ravel()], 1)
 
 
-def sweep(views, xy, heights, offs, frac=0.7, min_views=4, flat_std=1.0, budget=12_000_000):
+def sweep(views, xy, heights, offs, frac=0.7, min_views=4, flat_std=1.0, budget=12_000_000, surf=None):
     """Photo-consistency of a horizontal patch at every (x, y) and every hypothesised height.
+
+    surf (added 2026-12-04, methods/surface.py): a callable xy -> (z0, unit normal) for a gently curved deck. The patch then
+    sits on the deck at (x, y, z0), is tilted to its normal, and the height is read along that normal. None = the flat plane z = 0.
 
     For each hypothesis the patch is sampled in every view and normalised; a view's agreement
     is its correlation with the mean of the other views, and the score is the mean of the best
@@ -391,9 +453,18 @@ def sweep(views, xy, heights, offs, frac=0.7, min_views=4, flat_std=1.0, budget=
         b = min(N, a + step)
         n = b - a
         P = np.empty((n, H, S, 3))
-        P[..., 0] = xy[a:b, 0][:, None, None] + offs[None, None, :, 0]
-        P[..., 1] = xy[a:b, 1][:, None, None] + offs[None, None, :, 1]
-        P[..., 2] = heights[None, :, None]
+        if surf is None:
+            P[..., 0] = xy[a:b, 0][:, None, None] + offs[None, None, :, 0]
+            P[..., 1] = xy[a:b, 1][:, None, None] + offs[None, None, :, 1]
+            P[..., 2] = heights[None, :, None]
+        else:
+            z0, nn = surf(xy[a:b])
+            uu = np.stack([1 - nn[:, 0] ** 2, -nn[:, 0] * nn[:, 1], -nn[:, 0] * nn[:, 2]], 1)   # +x projected onto the deck
+            uu /= np.linalg.norm(uu, axis=1, keepdims=True)
+            vv = np.cross(nn, uu)
+            base = np.column_stack([xy[a:b], z0])
+            P[:] = (base[:, None, None, :] + heights[None, :, None, None] * nn[:, None, None, :]
+                    + offs[None, None, :, 0, None] * uu[:, None, None, :] + offs[None, None, :, 1, None] * vv[:, None, None, :])
         smp = sample_views(views, P.reshape(-1, 3)).reshape(V, n, H, S)
         smp = np.moveaxis(smp, 0, 2)                                   # (n, H, V, S)
         vis = ~np.isnan(smp).any(-1)                                   # patch fully in view
@@ -549,6 +620,20 @@ def blind_candidates(xs, ys, h, s, skip, grid_mm, min_height, min_score, ref_win
     return cands, rel, info
 
 
+def flatten_known_flat(rel, inside, scored, min_cells=10, tol_mm=1.0):
+    """The card is a known flat object, so inside its outline (grid mask `inside`) the height is one value: the median of the
+    scored cells there. Sweep artefacts on it (a glossy highlight, the stripe, text edges, unscored holes) are replaced by that value.
+    Returns (rel copy, plateau_mm or None, info). Needs min_cells scored cells inside, else nothing is changed."""
+    v = scored & inside
+    if v.sum() < min_cells:
+        return rel, None, {}
+    plat = float(np.median(rel[v]))
+    out = np.where(inside, plat, rel)
+    dev = np.abs(rel[v] - plat)
+    return out, plat, {"flattened_cells": int(inside.sum()), "cells_over_tol": int((dev > tol_mm).sum()),
+                       "worst_raw_mm": float(rel[v][np.argmax(dev)]), "tol_mm": tol_mm}
+
+
 # ------------------------------------------------------------------------ outputs
 def draw_map(path, xs, ys, rel, targets, est, markers, msize, vmax=8.0):
     px = max(2, int(round(1000 / max(1, len(xs)))))
@@ -584,8 +669,11 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
         min_height=2.0, ref_win_mm=40.0, search_r=7.0, bg_r=9.0, marker_mm=None, marker_margin=3.0,
         dict_name="DICT_4X4_50", max_tag_images=None, max_tag_rms=3.0, min_tag_angle=1.5,
         region=None, margin_mm=25.0, flat_std=1.0, verbose=True, views_override=None, view_range=None,
-        length_scale=None, anchor_ids=None, bowl=None, card_margin_mm=5.0):
+        length_scale=None, anchor_ids=None, bowl=None, card_margin_mm=5.0, surface=0):
     say = print if verbose else (lambda *a, **k: None)
+    if surface and not length_scale:
+        raise SystemExit("--surface works with --scale-from only (the marker fit assumes a flat board)")
+    surf = None
     if bowl is None:                                   # default: on for marker-free runs, off where a board layout gives the reference
         bowl = bool(length_scale) and not anchor_ids
     if ndi is None:
@@ -620,7 +708,7 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
                              f"{cam['width']}x{cam['height']}: the frames changed or were rotated since sfm.json was written")
         cams[n] = cv_camera(cam, sc)
         scales[n] = sc
-        d = {i: c for i, c in detect_tags(det, g).items() if i in markers} if det else {}
+        d = {i: c for i, c in detect_tags(det, g, markers).items() if i in markers} if det else {}
         if d:
             obs[n] = d
     tagged = sorted(obs)
@@ -635,7 +723,8 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
             anchor = (tg[anchor_ids[0]], tg[anchor_ids[1]])
         cen = np.array([-poses_sfm[n][0].T @ poses_sfm[n][1] for n in names])
         ls = load_json(length_scale)
-        s, R, T, plane = frame_from_length(ls, read_points3d(os.path.join(out_dir, "colmap", "sparse")), cen, anchor)
+        pts = read_points3d(os.path.join(out_dir, "colmap", "sparse"))
+        s, R, T, plane = frame_from_length(ls, pts, cen, anchor)
         if ls.get("outline_units"):                    # a credit card on the surface: where it lies in this frame, board mm
             card_box = s * np.array(ls["outline_units"], float) @ R.T + T
         say(f"measured-length scale {s:.4f} mm per SfM unit (no tags used); board plane from {plane['plane_points']} of "
@@ -645,6 +734,14 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
             inlier_xy = None                           # on the board layout: same search area as the marker run
         scale_report = {"scale_mm_per_unit": s, "from": os.path.abspath(length_scale), "anchor_ids": anchor_ids,
                         "registered_frames": len(names), **plane}
+        if surface:                                    # curved deck: z0(x, y) from COLMAP's points, heights along its normal
+            from surface import fit_surface
+            surf, sin, sinfo = fit_surface(s * pts @ R.T + T, surface)
+            inlier_xy = (s * pts[sin] @ R.T + T)[:, :2]
+            lo, hi = np.percentile(inlier_xy, 2, axis=0), np.percentile(inlier_xy, 98, axis=0)
+            scale_report.update({"extent_mm": [float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])], "surface": {**sinfo, **surf.to_json()}})
+            say(f"curved deck: degree-{surface} surface from {sinfo['points']} of {sinfo['candidates']} COLMAP points, rms {sinfo['rms_mm']:.2f} mm, "
+                f"z0 {sinfo['z0_range_mm'][0]:.1f} to {sinfo['z0_range_mm'][1]:.1f} mm, steepest {sinfo['max_slope_deg']:.0f} deg")
     else:
         say(f"tag seen in {len(tagged)} of {len(names)} registered frames")
         if max_tag_images and len(tagged) > max_tag_images:
@@ -707,7 +804,7 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
     say(f"{len(views)} views prepared ({time.time() - t0:.0f} s)")
 
     offs = patch_offsets(patch_mm, patch_n)
-    kw = dict(frac=frac, min_views=min_views, flat_std=flat_std)
+    kw = dict(frac=frac, min_views=min_views, flat_std=flat_std, surf=surf)
     result = {"targets": [], "candidates": None}
     est_for_map = {}
 
@@ -749,7 +846,8 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
             skip |= (np.abs(Xg - cx) <= pad) & (np.abs(Yg - cy) <= pad)
         if inlier_xy is not None and not region:      # no layout: only where COLMAP found the surface, off its edges
             skip |= ~surface_mask(inlier_xy, Xg, Yg, x0, y0)
-        seen_g = seen_count(views, np.stack([Xg.ravel(), Yg.ravel()], 1)).reshape(Xg.shape)
+        z0g = surf.z(np.stack([Xg.ravel(), Yg.ravel()], 1)).reshape(Xg.shape) if surf is not None else np.zeros(Xg.shape)
+        seen_g = seen_count(views, np.stack([Xg.ravel(), Yg.ravel()], 1), z=z0g.ravel() + 2.0).reshape(Xg.shape)
         active = (seen_g >= cov_views) & ~skip
         heights_b = np.arange(h_min, h_max + 1e-9, step_b)
         h, sc, nv, seen = height_map(views, xs_b, ys_b, heights_b, offs, skip=~active, **kw)
@@ -768,6 +866,13 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
                     "p75_mm": float(np.percentile(v, 75)), "cells": int(v.size), "bowl_removed": bool(bowl)}
             say(f"card check: its surface reads {cchk['median_mm']:.2f} mm above the board (middle half {cchk['p25_mm']:.2f} to {cchk['p75_mm']:.2f}); "
                 f"true thickness {cchk['expected_mm']:.2f} mm")
+        card_flat = np.zeros(rel.shape, bool)
+        if cchk is not None:
+            rel, _, finfo = flatten_known_flat(rel, card_in, sc >= min_score)
+            card_flat = card_in.copy()
+            cchk["flatten"] = finfo
+            say(f"card flattened: {finfo['flattened_cells']} cells set to its {cchk['median_mm']:.2f} mm; "
+                f"{finfo['cells_over_tol']} had read more than {finfo['tol_mm']:.0f} mm off it (worst {finfo['worst_raw_mm']:.1f} mm)")
         cov_ids = []
         for t in targets:
             d = np.hypot(Xg - t["x"], Yg - t["y"]) <= 5.0
@@ -780,7 +885,7 @@ def run(run_dir, board=None, mode="both", max_views=30, max_width=2400, hp_sigma
         if cchk:
             result["candidates"]["card_check"] = cchk
         np.savez_compressed(os.path.join(res_dir, "heightmap.npz"), xs=xs_b, ys=ys_b, h=h, score=sc,
-                            n_views=nv, rel=rel, active=active)
+                            n_views=nv, rel=rel, active=active, z0=z0g, card=card_flat)
         say(f"blind done: {len(cands)} candidate(s), {active.sum()} cells scored ({time.time() - t0:.0f} s)")
         with open(os.path.join(res_dir, "candidates.json"), "w") as f:
             json.dump(result["candidates"], f, indent=1)
@@ -841,14 +946,19 @@ def main(argv=None):
                     help="with --scale-from: the targets.json ids at tapped points A and B, to put the frame on the board layout")
     ap.add_argument("--no-bowl", action="store_true",
                     help="marker-free blind runs subtract a fitted quadratic bowl from the height map; this keeps the old local-median reference")
+    ap.add_argument("--surface", type=int, default=0, choices=[0, 2, 3], metavar="DEG",
+                    help="with --scale-from: a gently curved deck. Fit a degree-2 (or 3) surface to COLMAP's points and read heights along its "
+                         "normal (methods/surface.py). 0 = flat plane (default). Not for steep walls, tubes or several faces")
     a = ap.parse_args(argv)
     if a.anchor_ids and not a.scale_from:
         ap.error("--anchor-ids only goes with --scale-from")
+    if a.surface and not a.scale_from:
+        ap.error("--surface only goes with --scale-from")
     run(a.run, board=a.board, mode=a.mode, max_views=a.max_views, max_width=a.max_width,
         min_score=a.min_score, min_height=a.min_height, grid_mm=a.grid_mm, patch_mm=a.patch_mm,
         max_tag_images=a.max_tag_images, marker_mm=a.marker_mm, dict_name=a.dict_name, region=a.region,
         h_min=a.h_min, h_max=a.h_max, view_range=a.view_range, length_scale=a.scale_from, anchor_ids=a.anchor_ids,
-        bowl=False if a.no_bowl else None)
+        bowl=False if a.no_bowl else None, surface=a.surface)
 
 
 if __name__ == "__main__":
