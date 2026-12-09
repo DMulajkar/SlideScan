@@ -5,3 +5,7 @@ yolo/data/
 yolo/*.log
 yolo/*.exit
 *.pt
+
+# Flutter app (app/): signing material never goes in git
+*.jks
+key.properties

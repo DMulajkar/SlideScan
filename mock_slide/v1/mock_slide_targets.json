@@ -1,0 +1,326 @@
+{
+ "board": "mock-slide-v1",
+ "units": "mm. Origin = print's bottom corner at -x, -y, on the build plate; x across the chute, y along it, z up. Positions are where each target's axis meets the sliding surface; normal points into the chute.",
+ "height": "nominal_mm is the CAD height perpendicular to the surrounding surface. Printed parts differ: caliper each one and fill readings_mm / measured_mm before scoring.",
+ "shape": {
+  "bed_width_mm": 90.0,
+  "fillet_radius_mm": 45.0,
+  "wall_above_fillet_mm": 15.0,
+  "length_mm": 200.0,
+  "bed_top_z_mm": 4.0,
+  "outer_size_mm": [
+   188.0,
+   200.0,
+   64.0
+  ]
+ },
+ "clear_zone": "y_mm 0 to 56 on the flat bed is left bare for markers or the card",
+ "targets": [
+  {
+   "id": "S01",
+   "kind": "stud",
+   "nominal_mm": 1.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 72.0,
+   "y_mm": 72.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S02",
+   "kind": "stud",
+   "nominal_mm": 2.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 72.0,
+   "y_mm": 100.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S03",
+   "kind": "stud",
+   "nominal_mm": 3.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 72.0,
+   "y_mm": 128.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S04",
+   "kind": "stud",
+   "nominal_mm": 3.2,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 72.0,
+   "y_mm": 156.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": "at the 1/8 in limit"
+  },
+  {
+   "id": "S05",
+   "kind": "stud",
+   "nominal_mm": 4.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 72.0,
+   "y_mm": 184.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S06",
+   "kind": "stud",
+   "nominal_mm": 5.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 116.0,
+   "y_mm": 72.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S07",
+   "kind": "stud",
+   "nominal_mm": 10.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 116.0,
+   "y_mm": 100.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": ""
+  },
+  {
+   "id": "S08",
+   "kind": "dome",
+   "nominal_mm": 4.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 116.0,
+   "y_mm": 128.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": "carriage-bolt dome, 15.9 mm (5/8 in) wide"
+  },
+  {
+   "id": "S09",
+   "kind": "hex",
+   "nominal_mm": 4.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 116.0,
+   "y_mm": 156.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": "hex head 7/16 in across flats"
+  },
+  {
+   "id": "S10",
+   "kind": "stud",
+   "nominal_mm": 2.5,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "bed",
+   "x_mm": 116.0,
+   "y_mm": 184.0,
+   "z_mm": 4.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "note": "about two threads of 1/4-20"
+  },
+  {
+   "id": "S11",
+   "kind": "stud",
+   "nominal_mm": 3.2,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 26.5,
+   "y_mm": 100.0,
+   "z_mm": 10.029,
+   "normal": [
+    0.5,
+    0.0,
+    0.866
+   ],
+   "note": "at the 1/8 in limit"
+  },
+  {
+   "id": "S12",
+   "kind": "stud",
+   "nominal_mm": 5.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 26.5,
+   "y_mm": 156.0,
+   "z_mm": 10.029,
+   "normal": [
+    0.5,
+    0.0,
+    0.866
+   ],
+   "note": ""
+  },
+  {
+   "id": "S13",
+   "kind": "stud",
+   "nominal_mm": 2.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 10.029,
+   "y_mm": 128.0,
+   "z_mm": 26.5,
+   "normal": [
+    0.866,
+    0.0,
+    0.5
+   ],
+   "note": ""
+  },
+  {
+   "id": "S14",
+   "kind": "stud",
+   "nominal_mm": 3.2,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 10.029,
+   "y_mm": 184.0,
+   "z_mm": 26.5,
+   "normal": [
+    0.866,
+    0.0,
+    0.5
+   ],
+   "note": "at the 1/8 in limit"
+  },
+  {
+   "id": "S15",
+   "kind": "stud",
+   "nominal_mm": 3.2,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 170.82,
+   "y_mm": 100.0,
+   "z_mm": 17.18,
+   "normal": [
+    -0.7071,
+    0.0,
+    0.7071
+   ],
+   "note": "at the 1/8 in limit"
+  },
+  {
+   "id": "S16",
+   "kind": "stud",
+   "nominal_mm": 2.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "fillet",
+   "x_mm": 170.82,
+   "y_mm": 156.0,
+   "z_mm": 17.18,
+   "normal": [
+    -0.7071,
+    0.0,
+    0.7071
+   ],
+   "note": ""
+  },
+  {
+   "id": "S17",
+   "kind": "stud",
+   "nominal_mm": 3.2,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "wall",
+   "x_mm": 184.0,
+   "y_mm": 128.0,
+   "z_mm": 56.5,
+   "normal": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "note": "at the 1/8 in limit"
+  },
+  {
+   "id": "S18",
+   "kind": "stud",
+   "nominal_mm": 5.0,
+   "readings_mm": [],
+   "measured_mm": null,
+   "region": "wall",
+   "x_mm": 184.0,
+   "y_mm": 184.0,
+   "z_mm": 56.5,
+   "normal": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "note": ""
+  }
+ ]
+}

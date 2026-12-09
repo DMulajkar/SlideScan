@@ -1,0 +1,22 @@
+name: slidescan
+description: SlideScan capture app - films the walk-around, checks it live, uploads it to the SlideScan server.
+publish_to: none
+# versionName+versionCode. Play rejects an upload whose versionCode (the number after +) is not higher than the last one.
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0                    # upload + job polling
+  flutter_secure_storage: ^9.2.0  # the access code lives here, never in the APK
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

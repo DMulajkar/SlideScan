@@ -31,6 +31,8 @@ sudo apt install caddy && sudo cp web/Caddyfile /etc/caddy/Caddyfile && sudo sys
 
 - **Scale options (2026-11-30, not deployed):** the page's "Scale reference" picker sends `&ref=card|coin|screw` (and `&mm=` for screw heads) to `POST /api/jobs`; `server.py` checks them and writes `options.env`, which `run_job.sh` sources. With a card, coin or screw heads the job runs `methods/ref_scale.py`, then `walkaround.py --scale-from ... --mode blind`; it skips the score and the replay video (both need the markers) and adds `--no-markers` to the filming check. A refusal from `ref_scale.py` prints `Could not set the scale from ...`, which the page shows. Tested: `test_server.py` (parameters), `run_job.sh` end to end with stub tools (branching only), the page against a fake pipeline. Not tested: a real video through COLMAP in this mode.
 
+- **Retention (2026-12-09, not deployed):** `server.py` deletes `run/` (the COLMAP database) when a job succeeds, and a job's whole folder (results, log, state) 7 days after it ended, at start and hourly. Change it with `SLIDESCAN_KEEP_DAYS` in `~/slidescan.env` or `--keep-days` (0 = keep forever). A finished job's state has `expires`. `reconstruction.mp4` is built from the recording's frames, so it can show people for those 7 days. After copying `server.py` to the VM: `sudo systemctl restart slidescan`.
+
 ## Limits
 - Test board only with the printed markers: `board.json` gives the scale and the reference plane. The card, coin and screw-head options take the scale and plane from COLMAP's points near the object instead.
 - Heights are raw, with no offset correction. The tone-mapped tex1 run read +2.98 mm.

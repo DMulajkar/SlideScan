@@ -20,6 +20,9 @@ Five wrong access codes from one address within 10 minutes lock that address out
 minutes after its first miss; a right code is refused too while locked. Counts live in memory, so a restart clears them.
 Job ids are 128-bit random, so a results link works without the code; only uploads need it (and the log lines of
 a failed job, which are sent only with a right X-Token).
+Retention: the uploaded video and its frames are deleted when a job ends; run/ (COLMAP database etc.) too, if it worked;
+and the whole job folder (results, log, state) once it is SLIDESCAN_KEEP_DAYS old (default 7, `--keep-days`, 0 = never),
+checked at start and hourly. The state of a finished job carries `expires` (epoch seconds) while that is on.
 Each job runs `bash web/run_job.sh <job dir>`, which prints "STEP ..." lines; the latest is the progress shown.
 
 Idle auto-off (VM only): with SLIDESCAN_IDLE_MIN=20 (or --idle-min 20) the server deallocates its own VM after
@@ -47,7 +50,8 @@ HERE = Path(__file__).resolve().parent
 VIDEO = {".mov", ".mp4", ".m4v"}
 REFS = ("marker", "card", "coin", "screw")  # what sets the scale: the printed markers, or a bank card, a coin or screw heads lying on the surface
 MAX_BYTES = 2 * 1024**3  # ponytail: one cap; a 60 s 4K iPhone clip is about 200 MB
-MAX_FAILS, LOCK_SECONDS = 5, 600  # wrong access codes allowed per address, and the window they count in (and the lockout length)
+KEEP_DAYS = 7  # a finished job's results (and its log and state) are deleted this long after it ended; 0 = never
+MAX_FAILS, LOCK_SECONDS = 5, 600 # wrong access codes allowed per address, and the window they count in (and the lockout length)
 ID = re.compile(r"^[A-Za-z0-9_-]{22}$")
 FILE = re.compile(r"^\w[\w.-]*$")  # no slashes, no leading dot
 TYPES = {".png": "image/png", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".mp4": "video/mp4"}
@@ -79,6 +83,36 @@ def drop_video(job):
         shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
 
 
+def sweep(jobs, keep, now=None):
+    """Delete job folders older than `keep` seconds, counted from when the job ended (else was created, else the folder's
+    own time). A queued or running job is never touched. Returns the ids deleted. Results, the log and the state all go."""
+    now, gone = time.time() if now is None else now, []
+    for job in jobs.iterdir():
+        if not (job.is_dir() and ID.match(job.name)):
+            continue
+        try:
+            s = read_state(job)
+        except (OSError, ValueError):
+            s = {}  # no state yet: an upload in progress (fresh folder, kept) or one that died (old folder, deleted)
+        if s.get("state") in ("queued", "running"):
+            continue
+        if now - (s.get("ended") or s.get("created") or job.stat().st_mtime) > keep:
+            shutil.rmtree(job, ignore_errors=True)
+            gone.append(job.name)
+    return gone
+
+
+def janitor(jobs, keep, every=3600):
+    # ponytail: hourly sweep in a thread; a result read in the same instant its folder goes can 500 once, harmless
+    while True:
+        time.sleep(every)
+        try:
+            for j in sweep(jobs, keep):
+                print(f"expired job {j}", flush=True)
+        except Exception as e:  # a folder vanishing mid-sweep must not end the janitor
+            print(f"sweep failed: {e!r}", flush=True)
+
+
 def worker(srv, pipeline):
     """One job at a time; ponytail: in-process queue, so jobs waiting at a restart are marked failed."""
     while True:
@@ -101,7 +135,10 @@ def worker(srv, pipeline):
             with open(job / "job.log", "a") as log:
                 log.write(f"server: {e!r}\n")
         drop_video(job)
-        write_state(job, state="done" if rc == 0 else "failed", ended=time.time(), exit_code=rc)
+        if rc == 0:  # run/ (COLMAP database, 75-125 MB, keypoints of the footage) is not served and not needed once out/ is filled; a failed job keeps it for debugging until it expires
+            shutil.rmtree(job / "run", ignore_errors=True)
+        end = time.time()
+        write_state(job, state="done" if rc == 0 else "failed", ended=end, exit_code=rc, **({"expires": end + srv.keep} if srv.keep else {}))
         srv.busy, srv.last_use = False, time.time()
 
 
@@ -282,15 +319,19 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(201, {"id": job.name})
 
 
-def make_server(jobs, token, origins, pipeline, port=8080, host="127.0.0.1", idle=0, stop=deallocate_self):
+def make_server(jobs, token, origins, pipeline, port=8080, host="127.0.0.1", idle=0, stop=deallocate_self, keep=KEEP_DAYS * 86400):
     jobs = Path(jobs)
     jobs.mkdir(parents=True, exist_ok=True)
     for st in jobs.glob("*/state.json"):
         if read_state(st.parent).get("state") in ("queued", "running"):
             drop_video(st.parent)
             write_state(st.parent, state="failed", step="The server restarted; upload again", ended=time.time())
+    if keep:  # old jobs go at start and then every hour; keep=0 keeps everything
+        for j in sweep(jobs, keep):
+            print(f"expired job {j}", flush=True)
+        threading.Thread(target=janitor, args=(jobs, keep), daemon=True).start()
     srv = ThreadingHTTPServer((host, port), Handler)
-    srv.jobs, srv.token, srv.origins, srv.q = jobs, token, set(origins), queue.Queue()
+    srv.jobs, srv.token, srv.origins, srv.q, srv.keep = jobs, token, set(origins), queue.Queue(), keep
     srv.busy, srv.last_use, srv.fails = False, time.time(), {}  # fails: address -> (wrong codes, time of the first)
     threading.Thread(target=worker, args=(srv, pipeline), daemon=True).start()
     if idle:
@@ -305,14 +346,18 @@ def main(argv=None):
     ap.add_argument("--origins", default="https://dhruvmulajkar.me,https://www.dhruvmulajkar.me")
     ap.add_argument("--idle-min", type=float, default=float(os.environ.get("SLIDESCAN_IDLE_MIN", 0)),
                     help="deallocate this Azure VM after this many idle minutes (0 = never)")
+    ap.add_argument("--keep-days", type=float, default=float(os.environ.get("SLIDESCAN_KEEP_DAYS", KEEP_DAYS)),
+                    help="delete a job's results this many days after it ended (0 = never)")
     a = ap.parse_args(argv)
     token = os.environ.get("SLIDESCAN_TOKEN", "")
     if len(token) < 16:
         sys.exit("set SLIDESCAN_TOKEN (16+ characters)")
+    if not a.keep_days >= 0:  # a negative value would expire jobs that have only just finished
+        sys.exit("--keep-days must be 0 or more")
     srv = make_server(a.jobs, token, a.origins.split(","), ["bash", str(HERE / "run_job.sh")], a.port,
-                      idle=a.idle_min * 60)
-    print(f"listening on 127.0.0.1:{a.port}; jobs in {a.jobs}; origins {a.origins}; idle-off {a.idle_min:g} min",
-          flush=True)
+                      idle=a.idle_min * 60, keep=a.keep_days * 86400)
+    print(f"listening on 127.0.0.1:{a.port}; jobs in {a.jobs}; origins {a.origins}; idle-off {a.idle_min:g} min; "
+          f"results kept {a.keep_days:g} days", flush=True)
     srv.serve_forever()
 
 

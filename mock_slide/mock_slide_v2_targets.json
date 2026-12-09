@@ -1,0 +1,278 @@
+{
+ "board": "mock-slide-v2",
+ "units": "mm. Origin = print's bottom corner at -x, -y (uphill end) on the build plate; x across the chute, y downhill, z up. Positions are where each target meets the sliding surface; normal points into the chute.",
+ "height": "nominal_mm is the CAD height perpendicular to the surrounding surface; expect_flag = over 1/8 in (3.175 mm). Printed parts differ: caliper each one into readings_mm / measured_mm before scoring.",
+ "hardware_sizes": "1/4 in hardware from catalog values recalled, not measured: button head 0.437 x 0.132 in, carriage 0.594 x 0.156 in, hex head 7/16 AF x 5/32 in, nut 7/16 AF x 7/32 in, USS washer 0.734 x 0.065 in, 1/4-20 thread.",
+ "shape": {
+  "bed_width_mm": 90.0,
+  "fillet_radius_mm": 45.0,
+  "wall_draft_deg": 6.000000000000001,
+  "wall_straight_mm": 38.0,
+  "lip_radius_mm": 10.0,
+  "length_mm": 230.0,
+  "outer_size_mm": [
+   227.34,
+   230.0,
+   92.04
+  ]
+ },
+ "clear_zone": "flat bed from y_mm 0 to 55 (uphill end) is bare, for markers or the card",
+ "targets": [
+  {
+   "id": "H01",
+   "kind": "truss",
+   "nominal_mm": 2.7,
+   "expect_flag": false,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "truss head, Phillips, 14.5 mm (low-profile hardware, should pass)",
+   "x_mm": 91.67,
+   "y_mm": 75.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "H02",
+   "kind": "button",
+   "nominal_mm": 3.35,
+   "expect_flag": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "button-head socket screw 1/4-20, 11.1 mm (just over 1/8 in)",
+   "x_mm": 135.67,
+   "y_mm": 75.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "H03",
+   "kind": "carriage",
+   "nominal_mm": 3.96,
+   "expect_flag": true,
+   "region": "fillet",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "carriage bolt dome 1/4 in, 15.1 mm, on the curve",
+   "x_mm": 39.75,
+   "y_mm": 75.0,
+   "z_mm": 15.53,
+   "normal": [
+    0.6428,
+    0.0,
+    0.766
+   ]
+  },
+  {
+   "id": "H04",
+   "kind": "hexbolt",
+   "nominal_mm": 5.62,
+   "expect_flag": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "hex bolt head 7/16 in on a USS washer",
+   "x_mm": 135.67,
+   "y_mm": 150.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "H05",
+   "kind": "nut_stack",
+   "nominal_mm": 9.75,
+   "expect_flag": true,
+   "region": "wall",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "nut + washer inside the wall, bolt end two threads past the nut",
+   "x_mm": 205.41,
+   "y_mm": 150.0,
+   "z_mm": 64.19,
+   "normal": [
+    -0.9945,
+    0.0,
+    0.1045
+   ]
+  },
+  {
+   "id": "H06",
+   "kind": "bolt_end",
+   "nominal_mm": 6.0,
+   "expect_flag": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "threaded 1/4-20 bolt end through the bed",
+   "x_mm": 93.67,
+   "y_mm": 190.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "H07",
+   "kind": "button",
+   "nominal_mm": 3.35,
+   "expect_flag": true,
+   "region": "fillet",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "button-head socket screw on the curve",
+   "x_mm": 197.64,
+   "y_mm": 190.0,
+   "z_mm": 27.5,
+   "normal": [
+    -0.866,
+    0.0,
+    0.5
+   ]
+  },
+  {
+   "id": "H08",
+   "kind": "truss",
+   "nominal_mm": 2.7,
+   "expect_flag": false,
+   "region": "wall",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "truss head on the wall (should pass)",
+   "x_mm": 21.93,
+   "y_mm": 155.0,
+   "z_mm": 64.19,
+   "normal": [
+    0.9945,
+    0.0,
+    0.1045
+   ]
+  },
+  {
+   "id": "S01",
+   "kind": "lifted_seam",
+   "nominal_mm": 3.5,
+   "expect_flag": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "downhill section edge lifted 3.5 mm, 50 mm wide, tapers to 0 over 25 mm downhill",
+   "x_mm": 96.67,
+   "y_mm": 115.5,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "C01",
+   "kind": "cracked_flap",
+   "nominal_mm": 4.0,
+   "expect_flag": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "cracked plastic, free edge 10 mm wide lifted 4 mm, hinged 14 mm downhill",
+   "x_mm": 131.67,
+   "y_mm": 183.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "D01",
+   "kind": "flush_screw",
+   "nominal_mm": 0,
+   "expect_flag": false,
+   "decoy": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "flush countersunk screw, ring and cross engraved",
+   "x_mm": 88.67,
+   "y_mm": 150.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "D02",
+   "kind": "scratch",
+   "nominal_mm": -0.4,
+   "expect_flag": false,
+   "decoy": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "65 mm scratch, 0.4 mm deep",
+   "x_mm": 111.17,
+   "y_mm": 223.5,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "id": "D03",
+   "kind": "molded_logo",
+   "nominal_mm": 0.8,
+   "expect_flag": false,
+   "decoy": true,
+   "region": "fillet",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "molded lettering raised 0.8 mm",
+   "x_mm": 174.06,
+   "y_mm": 45.0,
+   "z_mm": 7.71,
+   "normal": [
+    -0.342,
+    0.0,
+    0.9397
+   ]
+  },
+  {
+   "id": "G01",
+   "kind": "seam_groove",
+   "nominal_mm": -0.8,
+   "expect_flag": false,
+   "decoy": true,
+   "region": "bed",
+   "readings_mm": [],
+   "measured_mm": null,
+   "note": "section joint line, 1 mm wide, 0.8 deep, all the way round",
+   "x_mm": 113.67,
+   "y_mm": 115.0,
+   "z_mm": 5.0,
+   "normal": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  }
+ ]
+}

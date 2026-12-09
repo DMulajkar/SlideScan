@@ -24,6 +24,8 @@ FAKE = textwrap.dedent("""
     up = next(job.glob("upload.*")).read_bytes()
     print("STEP Pretending to work", flush=True)
     time.sleep(1.5 if up == b"slow" else 0.3)
+    (job / "run").mkdir(exist_ok=True)
+    (job / "run" / "database.db").write_bytes(b"keypoints")   # what the real pipeline leaves behind
     if up == b"fail":
         print("boom", flush=True)
         sys.exit(3)
@@ -134,6 +136,11 @@ def main():
             assert "log" not in json.loads(call(base, f"/api/jobs/{jid2}", headers={"X-Token": "wrong"})[2])
             for j in (jid, jid2):  # the video is deleted whether the job worked or not
                 assert not list((jobs / j).glob("upload.*")), j
+            # run/ goes when the job worked (nothing serves it), stays on a failure for debugging; results stay either way
+            assert not (jobs / jid / "run").exists() and (jobs / jid2 / "run" / "database.db").exists()
+            assert (jobs / jid / "out" / "heightmap.png").exists()
+            s = server.read_state(jobs / jid)
+            assert abs(s["expires"] - s["ended"] - server.KEEP_DAYS * 86400) < 1, s  # the state says when it will be deleted
 
             # what sets the scale: checked before anything is stored, saved for run_job.sh, shown in the state
             hdr = {"X-Token": TOKEN}
@@ -183,6 +190,32 @@ def main():
         finally:
             srv.shutdown()
             srv.server_close()
+        # retention: sweep() deletes finished jobs older than `keep`, an abandoned upload folder, nothing fresh, nothing
+        # queued or running, nothing that is not a job id
+        day, now = 86400, time.time()
+        old = d / "jobs3"
+        mk = lambda name, **st: ((old / name).mkdir(parents=True), (old / name / "out").mkdir(), (old / name / "out" / "h.png").write_bytes(b"x"),
+                                 st and server.write_state(old / name, **st))
+        mk("a" * 22, state="done", ended=now - 10 * day)              # finished 10 days ago: gone
+        mk("b" * 22, state="failed", created=now - 9 * day)           # no end time: counted from creation: gone
+        mk("c" * 22, state="done", ended=now - 3600)                  # an hour old: kept
+        mk("d" * 22, state="running", created=now - 30 * day)         # still running: kept however old
+        mk("e" * 22, state="queued", created=now - 30 * day)          # waiting: kept
+        mk("f" * 22)                                                  # no state, just made (an upload in progress): kept
+        mk("g" * 22)                                                  # no state, a week old (an upload that died): gone
+        import os
+        os.utime(old / ("g" * 22), (now - 8 * day, now - 8 * day))
+        (old / "notes").mkdir()                                       # not a job id: never touched
+        assert sorted(server.sweep(old, 7 * day, now)) == ["a" * 22, "b" * 22, "g" * 22]
+        assert sorted(p.name for p in old.iterdir()) == sorted(["c" * 22, "d" * 22, "e" * 22, "f" * 22, "notes"])
+        # starting the server sweeps too, and keep=0 keeps everything
+        for keep, left in ((7 * day, False), (0, True)):
+            j = d / f"jobs4_{keep}" / ("h" * 22)
+            (j / "out").mkdir(parents=True)
+            server.write_state(j, state="done", ended=now - 30 * day)
+            s = server.make_server(d / f"jobs4_{keep}", TOKEN, [ORIGIN], [sys.executable, str(d / "fake.py")], port=0, keep=keep)
+            s.server_close()
+            assert j.exists() == left, keep
     print("ok")
 
 
